@@ -126,10 +126,12 @@ const problems = [];
 (function walk(dir) {
   for (const name of readdirSync(dir)) {
     if (SKIP.has(name)) continue;
-    const p = join(dir, name), st = statSync(p);
-    if (st.isDirectory()) { walk(p); continue; }
-    if (!/\.(js|mjs|rs|toml|json|md|html|sh|example)$/.test(name) || st.size > 5_000_000) continue;
-    const text = readFileSync(p, "utf8"), rel = relative(ROOT, p);
+    const p = join(dir, name);
+    if (statSync(p).isDirectory()) { walk(p); continue; }
+    if (!/\.(js|mjs|rs|toml|json|md|html|sh|example)$/.test(name)) continue;
+    const buf = readFileSync(p); // read once; size checked on what was read
+    if (buf.length > 5_000_000) continue;
+    const text = buf.toString("utf8"), rel = relative(ROOT, p);
     if (rel === "release.json" || rel === "app/web/release.json") continue; // the previous release's record; rewritten below
     for (const v of stale) if (text.includes(v)) problems.push(`${rel} still contains the old ${v}`);
     const shipped = rel === "app/web/config.js" || rel === "app/web/app.bundle.js" || rel === "app/netlify.toml";
