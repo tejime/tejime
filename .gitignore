@@ -1,0 +1,13 @@
+# Build output
+target/
+**/target/
+node_modules/
+app/.netlify/
+
+# Secrets: never commit keys or tokens
+keys/
+*-keypair.json
+id.json
+.env
+.env.*
+!.env.example

@@ -1,0 +1,20 @@
+{
+  "cluster": "devnet",
+  "programId": "91hFvY7h9Q9sv56p5aKDaC4gJMjWg4FhmsgUU9Kb3ouv",
+  "feeWallet": "CgR66wXmige1qWmZkHBEdpiiLxg7A58X7WrYQCTbUzgT",
+  "rpcOrigin": "https://api.devnet.solana.com",
+  "programSha256": "952a092582a7d4c64dfadabd34296c76a8b7ca49e00ab6c4deee2f1c233d226c",
+  "programBytes": 323776,
+  "builtAt": "2026-12-16T02:28:15.691Z",
+  "gitCommit": null,
+  "gitDirty": null,
+  "toolchain": {
+    "solana": "solana-cli 4.4.2 (src:1def29ed; feat:9fd5a0b5, client:Agave)",
+    "cargoBuildSbf": "cargo-build-sbf 4.5.0",
+    "rustc": "rustc 1.97.0 (2d8144b78 2026-07-07)",
+    "anchorLang": "0.31.3",
+    "anchorSpl": "0.31.3",
+    "node": "v22.23.5"
+  },
+  "features": []
+}

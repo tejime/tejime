@@ -1,0 +1,197 @@
+#!/usr/bin/env node
+// Prepare a release for one cluster from a single source (deploy.json), and
+// refuse to finish if anything is inconsistent. It never deploys: it prints
+// the deploy, verify and lock commands for you to run with your own keys.
+//
+//   node scripts/release.mjs --cluster mainnet \
+//     --program-keypair ~/keys/tejime-program.json \
+//     --fee-wallet <YOUR_FEE_WALLET> \
+//     --rpc https://mainnet.helius-rpc.com/?api-key=<KEY>  [--ws wss://...]
+//
+// Steps: validate inputs → write deploy.json → update lib.rs, Anchor.toml,
+// idl.json, web/config.js and the page's security policy → build the program
+// with the right features → rebuild the page bundle → scan the whole project
+// and the built program for leftovers → print the next commands.
+import { readFileSync, writeFileSync, readdirSync, statSync, existsSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { createHash } from "node:crypto";
+import { createRequire } from "node:module";
+import { join, dirname, relative } from "node:path";
+import { fileURLToPath } from "node:url";
+
+const ROOT = join(dirname(fileURLToPath(import.meta.url)), "..");
+const require = createRequire(join(ROOT, "app", "package.json"));
+const { Keypair, PublicKey } = require("@solana/web3.js");
+
+const CLUSTERS = {
+  devnet: { feature: null, usdc: "4zMMC9srt5Ri5X14GAgXhaHii3GnPAEERYPJgZJDncDU", publicRpc: "api.devnet.solana.com" },
+  mainnet: { feature: "mainnet", usdc: "EPjFWdd5AufqSSqeM2qN1xzybapC8G4wEGGkZwyTDt1v", publicRpc: "api.mainnet-beta.solana.com" },
+};
+const die = (msg) => { console.error("\n✗ RELEASE STOPPED: " + msg + "\n"); process.exit(1); };
+const ok = (msg) => console.log("  ✓ " + msg);
+
+// ------------------------------------------------------------ inputs
+const args = {};
+for (let i = 2; i < process.argv.length; i += 2) {
+  const k = process.argv[i];
+  if (!k.startsWith("--") || process.argv[i + 1] === undefined) die(`bad argument ${k}`);
+  args[k.slice(2)] = process.argv[i + 1];
+}
+for (const k of Object.keys(args)) if (!["cluster", "program-keypair", "fee-wallet", "rpc", "ws"].includes(k)) die(`unknown option --${k}`);
+const cluster = args.cluster;
+if (!CLUSTERS[cluster]) die("--cluster must be devnet or mainnet");
+const C = CLUSTERS[cluster], other = CLUSTERS[cluster === "mainnet" ? "devnet" : "mainnet"];
+
+if (!args["program-keypair"] || !existsSync(args["program-keypair"])) die("--program-keypair file not found");
+let programId;
+try {
+  programId = Keypair.fromSecretKey(Uint8Array.from(JSON.parse(readFileSync(args["program-keypair"], "utf8")))).publicKey.toBase58();
+} catch { die("--program-keypair isn't a valid Solana keypair file"); }
+
+const B58 = /^[1-9A-HJ-NP-Za-km-z]{32,44}$/;
+let feeWallet;
+try {
+  if (!B58.test(args["fee-wallet"] || "")) throw 0;
+  const pk = new PublicKey(args["fee-wallet"]);
+  if (pk.toBytes().length !== 32 || !PublicKey.isOnCurve(pk.toBytes())) throw 0;
+  feeWallet = pk.toBase58();
+} catch { die("--fee-wallet must be a normal Solana wallet address (on the ed25519 curve)"); }
+if (feeWallet === programId) die("fee wallet and program ID are the same");
+
+let rpc, ws;
+try {
+  rpc = new URL(args.rpc); if (rpc.protocol !== "https:") throw 0;
+  ws = new URL(args.ws || rpc.href.replace(/^https:/, "wss:")); if (ws.protocol !== "wss:") throw 0;
+} catch { die("--rpc must be an https URL (and --ws, if given, a wss URL)"); }
+if (rpc.hostname === other.publicRpc) die(`--rpc points at ${other.publicRpc}, which is the other cluster`);
+ok(`inputs: ${cluster}, program ${programId}, fee wallet ${feeWallet}, RPC ${rpc.origin}`);
+
+// ------------------------------------------------------------ previous values
+const prev = JSON.parse(readFileSync(join(ROOT, "deploy.json"), "utf8"));
+const deploy = { cluster, programId, feeWallet, rpc: rpc.href.replace(/\/$/, ""), ws: ws.href.replace(/\/$/, "") };
+
+// ------------------------------------------------------------ write every config
+const edit = (file, fn) => {
+  const p = join(ROOT, file), before = readFileSync(p, "utf8"), after = fn(before);
+  writeFileSync(p, after);
+};
+const sub = (s, re, value, label) => {
+  const m = s.match(re);
+  if (!m || s.match(new RegExp(re.source, "g")).length !== 1) die(`couldn't find exactly one ${label}`);
+  return s.replace(re, value);
+};
+
+writeFileSync(join(ROOT, "deploy.json"), JSON.stringify(deploy, null, 2) + "\n");
+edit("programs/escrow/src/lib.rs", (s) => {
+  s = sub(s, /declare_id!\("[1-9A-HJ-NP-Za-km-z]{32,44}"\);/, `declare_id!("${programId}");`, "declare_id!");
+  return sub(s, /pub const FEE_WALLET: Pubkey = pubkey!\("[1-9A-HJ-NP-Za-km-z]{32,44}"\);/, `pub const FEE_WALLET: Pubkey = pubkey!("${feeWallet}");`, "FEE_WALLET");
+});
+edit("Anchor.toml", (s) => s.replace(/^escrow = "[1-9A-HJ-NP-Za-km-z]{32,44}"$/gm, `escrow = "${programId}"`));
+edit("idl.json", (s) => { const i = JSON.parse(s); i.address = programId; return JSON.stringify(i, null, 2); });
+writeFileSync(join(ROOT, "app/web/config.js"), `// GENERATED by scripts/release.mjs from deploy.json. Don't edit by hand.
+export const CONFIG = {
+  cluster: ${JSON.stringify(cluster)},
+  rpc: ${JSON.stringify(deploy.rpc)},
+  programId: ${JSON.stringify(programId)},
+  feeWallet: ${JSON.stringify(feeWallet)},
+  brand: "Tejime",
+};
+`);
+edit("app/netlify.toml", (s) => sub(s, /connect-src [^;]+;/, `connect-src 'self' ${rpc.origin} ${ws.origin};`, "CSP connect-src"));
+ok("wrote deploy.json, lib.rs, Anchor.toml, idl.json, web/config.js, netlify.toml");
+
+// ------------------------------------------------------------ build
+const run = (cmd, argv, cwd) => {
+  try { execFileSync(cmd, argv, { cwd: join(ROOT, cwd), stdio: ["ignore", "pipe", "pipe"] }); }
+  catch (e) { die(`${cmd} ${argv.join(" ")} failed:\n${String(e.stderr || e.stdout).slice(-2000)}`); }
+};
+const features = C.feature ? ["--features", C.feature] : [];
+run("cargo", ["test", ...features], "programs/escrow");
+ok(`program unit tests pass (${C.feature ? "--features " + C.feature : "default features"})`);
+run("cargo", ["build-sbf", ...features], "programs/escrow");
+ok("program built");
+run("npm", ["run", "build"], "app");
+ok("page bundle rebuilt");
+run("npm", ["test"], "app");
+ok("client matches the program layout");
+
+// ------------------------------------------------------------ scan for leftovers
+const stale = new Set();
+if (prev.programId !== programId) stale.add(prev.programId);
+if (prev.feeWallet !== feeWallet) stale.add(prev.feeWallet);
+const otherHosts = [other.publicRpc];
+if (prev.cluster !== cluster) otherHosts.push(new URL(prev.rpc).hostname);
+const SKIP = new Set(["node_modules", "target", ".git", ".netlify", "keys"]);
+const problems = [];
+(function walk(dir) {
+  for (const name of readdirSync(dir)) {
+    if (SKIP.has(name)) continue;
+    const p = join(dir, name), st = statSync(p);
+    if (st.isDirectory()) { walk(p); continue; }
+    if (!/\.(js|mjs|rs|toml|json|md|html|sh|example)$/.test(name) || st.size > 5_000_000) continue;
+    const text = readFileSync(p, "utf8"), rel = relative(ROOT, p);
+    if (rel === "release.json" || rel === "app/web/release.json") continue; // the previous release's record; rewritten below
+    for (const v of stale) if (text.includes(v)) problems.push(`${rel} still contains the old ${v}`);
+    const shipped = rel === "app/web/config.js" || rel === "app/web/app.bundle.js" || rel === "app/netlify.toml";
+    if (shipped) for (const h of otherHosts) if (text.includes(h)) problems.push(`${rel} still points at ${h}`);
+    if (/-keypair\.json$|^id\.json$/.test(name)) problems.push(`${rel} looks like a keypair inside the project`);
+    // A mainnet build must not ship code or pages that still call anything a test wallet or test key.
+    const shippedCode = /^(programs\/|app\/web\/|app\/bot\/|app\/netlify\/)/.test(rel);
+    if (cluster === "mainnet" && shippedCode && /devnet test|test wallet|test key/i.test(text)) problems.push(`${rel} still mentions a test wallet or test key`);
+  }
+})(ROOT);
+const bundle = readFileSync(join(ROOT, "app/web/app.bundle.js"), "utf8");
+for (const [label, v] of [["program ID", programId], ["fee wallet", feeWallet], ["RPC", deploy.rpc], ["cluster", `"${cluster}"`]]) {
+  if (!bundle.includes(v)) problems.push(`page bundle is missing the ${label} ${v}`);
+}
+if (problems.length) die("leftovers found:\n  - " + problems.join("\n  - "));
+ok("no old IDs, other-cluster endpoints or keypairs left in the project or page bundle");
+
+// ------------------------------------------------------------ check the built program itself
+// Run it: it must work at this program ID, pay this fee wallet, and accept
+// exactly this cluster's USDC (plus wrapped SOL).
+run("node", ["tests/release-check.js"], "app");
+const so = readFileSync(join(ROOT, "target/deploy/escrow.so"));
+const sha = createHash("sha256").update(so).digest("hex");
+ok(`built program runs at ${programId}, pays ${feeWallet}, and accepts only ${cluster} USDC and wrapped SOL`);
+
+// ------------------------------------------------------------ release record
+// Everything a third party needs to rebuild and check this release.
+const version = (cmd, argv) => { try { return execFileSync(cmd, argv, { cwd: ROOT, stdio: ["ignore", "pipe", "ignore"] }).toString().trim().split("\n")[0]; } catch { return null; } };
+const lock = readFileSync(join(ROOT, "Cargo.lock"), "utf8");
+const crate = (name) => (lock.match(new RegExp(`name = "${name}"\\nversion = "([^"]+)"`)) || [])[1] || null;
+const record = {
+  cluster, programId, feeWallet, rpcOrigin: rpc.origin,
+  programSha256: sha, programBytes: so.length,
+  builtAt: new Date().toISOString(),
+  gitCommit: version("git", ["rev-parse", "HEAD"]),
+  gitDirty: version("git", ["status", "--porcelain"]) ? true : (version("git", ["rev-parse", "HEAD"]) ? false : null),
+  toolchain: {
+    solana: version("solana", ["--version"]), cargoBuildSbf: version("cargo-build-sbf", ["--version"]),
+    rustc: version("rustc", ["--version"]), anchorLang: crate("anchor-lang"), anchorSpl: crate("anchor-spl"),
+    node: process.version,
+  },
+  features: C.feature ? [C.feature] : [],
+};
+writeFileSync(join(ROOT, "release.json"), JSON.stringify(record, null, 2) + "\n");
+// Also served by the site, so the "Verify Tejime" page can compare it with the on-chain program.
+writeFileSync(join(ROOT, "app/web/release.json"), JSON.stringify(record, null, 2) + "\n");
+ok("wrote release.json (addresses, program SHA-256, toolchain and crate versions, git commit)");
+
+const url = cluster === "mainnet" ? "mainnet-beta" : "devnet";
+console.log(`
+Release ready for ${cluster}. Program SHA-256: ${sha}
+
+Next, with YOUR keys (a hardware wallet or multisig for the upgrade authority):
+  1. Deploy:
+     solana program deploy -u ${url} --program-id ${args["program-keypair"]} \\
+       --upgrade-authority <YOUR_AUTHORITY> target/deploy/escrow.so
+  2. Verify the deployed program is exactly this build:
+     solana program dump -u ${url} ${programId} /tmp/onchain.so
+     head -c ${so.length} /tmp/onchain.so | sha256sum      # must print ${sha}
+  3. Deploy the site and bot (Netlify) with app/ as it is now.
+  4. Run the launch checks, then lock the program for good:
+     solana program set-upgrade-authority -u ${url} ${programId} --final
+     solana program show -u ${url} ${programId}            # must say: Authority: none
+  5. Publish release.json, the audit report, the deploy transaction and the lock transaction.
+`);

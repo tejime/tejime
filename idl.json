@@ -1,0 +1,1170 @@
+{
+  "address": "91hFvY7h9Q9sv56p5aKDaC4gJMjWg4FhmsgUU9Kb3ouv",
+  "metadata": {
+    "name": "escrow",
+    "version": "0.1.0",
+    "spec": "0.1.0"
+  },
+  "instructions": [
+    {
+      "name": "create_deal",
+      "discriminator": [
+        198,
+        212,
+        144,
+        151,
+        97,
+        56,
+        149,
+        113
+      ],
+      "accounts": [
+        {
+          "name": "buyer",
+          "writable": true,
+          "signer": true
+        },
+        {
+          "name": "seller"
+        },
+        {
+          "name": "arbitrator"
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "deal",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "buyer_token",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        },
+        {
+          "name": "system_program"
+        },
+        {
+          "name": "instructions"
+        }
+      ],
+      "args": [
+        {
+          "name": "deal_id",
+          "type": "u64"
+        },
+        {
+          "name": "amount",
+          "type": "u64"
+        },
+        {
+          "name": "delivery_period",
+          "type": "i64"
+        },
+        {
+          "name": "review_period",
+          "type": "i64"
+        },
+        {
+          "name": "arbitration_window",
+          "type": "i64"
+        },
+        {
+          "name": "arbitrator_fee_bps",
+          "type": "u16"
+        },
+        {
+          "name": "fallback_buyer_bps",
+          "type": "u16"
+        },
+        {
+          "name": "terms_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        },
+        {
+          "name": "consent_expires",
+          "type": "i64"
+        }
+      ]
+    },
+    {
+      "name": "mark_delivered",
+      "discriminator": [
+        240,
+        118,
+        188,
+        142,
+        64,
+        85,
+        107,
+        18
+      ],
+      "accounts": [
+        {
+          "name": "seller",
+          "signer": true
+        },
+        {
+          "name": "deal",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "open_dispute",
+      "docs": [
+        "Only after delivery, during the review window. Before delivery the",
+        "buyer is covered by refund_after_deadline and the seller by cancel."
+      ],
+      "discriminator": [
+        137,
+        25,
+        99,
+        119,
+        23,
+        223,
+        161,
+        42
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "deal",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "propose_split",
+      "docs": [
+        "Buyer or seller proposes a split. The other side settles it with",
+        "accept_split. Works in every state, including during a dispute. A",
+        "proposal lasts PROPOSAL_TTL and is cleared when the deal changes state."
+      ],
+      "discriminator": [
+        38,
+        104,
+        30,
+        96,
+        107,
+        245,
+        76,
+        252
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "deal",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "buyer_bps",
+          "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "revoke_split",
+      "docs": [
+        "The proposer withdraws their open proposal."
+      ],
+      "discriminator": [
+        154,
+        29,
+        29,
+        109,
+        239,
+        35,
+        200,
+        135
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "deal",
+          "writable": true
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "release",
+      "discriminator": [
+        253,
+        249,
+        15,
+        206,
+        28,
+        127,
+        193,
+        241
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "deal",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "buyer",
+          "writable": true
+        },
+        {
+          "name": "seller"
+        },
+        {
+          "name": "buyer_token",
+          "writable": true
+        },
+        {
+          "name": "seller_token",
+          "writable": true
+        },
+        {
+          "name": "fee_token",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "claim_after_review",
+      "docs": [
+        "Anyone may trigger this once the review window has closed; the money",
+        "can only go to the seller (and the fixed software fee)."
+      ],
+      "discriminator": [
+        114,
+        16,
+        249,
+        229,
+        128,
+        156,
+        74,
+        198
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "deal",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "buyer",
+          "writable": true
+        },
+        {
+          "name": "seller"
+        },
+        {
+          "name": "buyer_token",
+          "writable": true
+        },
+        {
+          "name": "seller_token",
+          "writable": true
+        },
+        {
+          "name": "fee_token",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "refund_after_deadline",
+      "docs": [
+        "Anyone may trigger this once the delivery deadline has passed",
+        "undelivered; the money can only go back to the buyer."
+      ],
+      "discriminator": [
+        175,
+        189,
+        26,
+        90,
+        209,
+        113,
+        41,
+        159
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "deal",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "buyer",
+          "writable": true
+        },
+        {
+          "name": "seller"
+        },
+        {
+          "name": "buyer_token",
+          "writable": true
+        },
+        {
+          "name": "seller_token",
+          "writable": true
+        },
+        {
+          "name": "fee_token",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "cancel_by_seller",
+      "docs": [
+        "Seller refunds in full. Not during a dispute: once a dispute is open",
+        "it ends by agreement, by the arbitrator, or by the fallback."
+      ],
+      "discriminator": [
+        32,
+        252,
+        43,
+        185,
+        2,
+        184,
+        112,
+        85
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "deal",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "buyer",
+          "writable": true
+        },
+        {
+          "name": "seller"
+        },
+        {
+          "name": "buyer_token",
+          "writable": true
+        },
+        {
+          "name": "seller_token",
+          "writable": true
+        },
+        {
+          "name": "fee_token",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": []
+    },
+    {
+      "name": "accept_split",
+      "docs": [
+        "`buyer_bps` must match the stored proposal, so a last-second change",
+        "by the proposer can't trick the acceptor."
+      ],
+      "discriminator": [
+        177,
+        172,
+        17,
+        93,
+        193,
+        86,
+        54,
+        222
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "deal",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "buyer",
+          "writable": true
+        },
+        {
+          "name": "seller"
+        },
+        {
+          "name": "buyer_token",
+          "writable": true
+        },
+        {
+          "name": "seller_token",
+          "writable": true
+        },
+        {
+          "name": "fee_token",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": [
+        {
+          "name": "buyer_bps",
+          "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "resolve_dispute",
+      "docs": [
+        "Only the arbitrator the parties chose, and only inside the agreed",
+        "arbitration window. After it, only fallback_settle applies. The",
+        "arbitrator's fee comes off the top, whatever the split."
+      ],
+      "discriminator": [
+        231,
+        6,
+        202,
+        6,
+        96,
+        103,
+        12,
+        230
+      ],
+      "accounts": [
+        {
+          "name": "arbitrator",
+          "signer": true
+        },
+        {
+          "name": "settle",
+          "accounts": [
+            {
+              "name": "caller",
+              "signer": true
+            },
+            {
+              "name": "deal",
+              "writable": true
+            },
+            {
+              "name": "vault",
+              "writable": true
+            },
+            {
+              "name": "mint"
+            },
+            {
+              "name": "buyer",
+              "writable": true
+            },
+            {
+              "name": "seller"
+            },
+            {
+              "name": "buyer_token",
+              "writable": true
+            },
+            {
+              "name": "seller_token",
+              "writable": true
+            },
+            {
+              "name": "fee_token",
+              "writable": true
+            },
+            {
+              "name": "token_program"
+            }
+          ]
+        },
+        {
+          "name": "arbitrator_token",
+          "writable": true
+        }
+      ],
+      "args": [
+        {
+          "name": "buyer_bps",
+          "type": "u16"
+        }
+      ]
+    },
+    {
+      "name": "fallback_settle",
+      "docs": [
+        "The arbitrator never acted within the agreed window: anyone can",
+        "trigger the fallback split agreed at creation. No arbitrator fee."
+      ],
+      "discriminator": [
+        113,
+        184,
+        227,
+        181,
+        144,
+        103,
+        26,
+        49
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "deal",
+          "writable": true
+        },
+        {
+          "name": "vault",
+          "writable": true
+        },
+        {
+          "name": "mint"
+        },
+        {
+          "name": "buyer",
+          "writable": true
+        },
+        {
+          "name": "seller"
+        },
+        {
+          "name": "buyer_token",
+          "writable": true
+        },
+        {
+          "name": "seller_token",
+          "writable": true
+        },
+        {
+          "name": "fee_token",
+          "writable": true
+        },
+        {
+          "name": "token_program"
+        }
+      ],
+      "args": []
+    }
+  ],
+  "accounts": [
+    {
+      "name": "escrow::Deal",
+      "discriminator": [
+        125,
+        223,
+        160,
+        234,
+        71,
+        162,
+        182,
+        219
+      ]
+    }
+  ],
+  "types": [
+    {
+      "name": "ArbitratorPaid",
+      "type": {
+        "fields": [
+          {
+            "name": "deal",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          }
+        ],
+        "kind": "struct"
+      }
+    },
+    {
+      "name": "Deal",
+      "type": {
+        "kind": "struct",
+        "fields": [
+          {
+            "name": "deal_id",
+            "type": "u64"
+          },
+          {
+            "name": "buyer",
+            "type": "pubkey"
+          },
+          {
+            "name": "seller",
+            "type": "pubkey"
+          },
+          {
+            "name": "arbitrator",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "arbitrator_fee_bps",
+            "type": "u16"
+          },
+          {
+            "name": "fallback_buyer_bps",
+            "type": "u16"
+          },
+          {
+            "name": "created_at",
+            "type": "i64"
+          },
+          {
+            "name": "delivery_deadline",
+            "type": "i64"
+          },
+          {
+            "name": "review_period",
+            "type": "i64"
+          },
+          {
+            "name": "review_deadline",
+            "type": "i64"
+          },
+          {
+            "name": "arbitration_window",
+            "type": "i64"
+          },
+          {
+            "name": "dispute_opened_at",
+            "type": "i64"
+          },
+          {
+            "name": "terms_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "state",
+            "type": {
+              "defined": {
+                "name": "escrow::DealState"
+              }
+            }
+          },
+          {
+            "name": "proposed_by",
+            "type": "pubkey"
+          },
+          {
+            "name": "proposed_buyer_bps",
+            "type": "u16"
+          },
+          {
+            "name": "proposed_at",
+            "type": "i64"
+          },
+          {
+            "name": "bump",
+            "type": "u8"
+          },
+          {
+            "name": "vault_bump",
+            "type": "u8"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DealCreated",
+      "type": {
+        "fields": [
+          {
+            "name": "deal",
+            "type": "pubkey"
+          },
+          {
+            "name": "buyer",
+            "type": "pubkey"
+          },
+          {
+            "name": "seller",
+            "type": "pubkey"
+          },
+          {
+            "name": "arbitrator",
+            "type": "pubkey"
+          },
+          {
+            "name": "mint",
+            "type": "pubkey"
+          },
+          {
+            "name": "amount",
+            "type": "u64"
+          },
+          {
+            "name": "arbitrator_fee_bps",
+            "type": "u16"
+          },
+          {
+            "name": "fallback_buyer_bps",
+            "type": "u16"
+          },
+          {
+            "name": "delivery_deadline",
+            "type": "i64"
+          },
+          {
+            "name": "terms_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          }
+        ],
+        "kind": "struct"
+      }
+    },
+    {
+      "name": "DealDelivered",
+      "type": {
+        "fields": [
+          {
+            "name": "deal",
+            "type": "pubkey"
+          },
+          {
+            "name": "review_deadline",
+            "type": "i64"
+          }
+        ],
+        "kind": "struct"
+      }
+    },
+    {
+      "name": "DealSettled",
+      "type": {
+        "fields": [
+          {
+            "name": "deal",
+            "type": "pubkey"
+          },
+          {
+            "docs": [
+              "0 released, 1 refunded, 2 mutual split, 3 arbitrated, 4 fallback"
+            ],
+            "name": "kind",
+            "type": "u8"
+          },
+          {
+            "name": "to_buyer",
+            "type": "u64"
+          },
+          {
+            "name": "to_seller",
+            "type": "u64"
+          },
+          {
+            "name": "to_arbitrator",
+            "type": "u64"
+          },
+          {
+            "name": "software_fee",
+            "type": "u64"
+          }
+        ],
+        "kind": "struct"
+      }
+    },
+    {
+      "name": "DealState",
+      "type": {
+        "kind": "enum",
+        "variants": [
+          {
+            "name": "Funded"
+          },
+          {
+            "name": "Delivered"
+          },
+          {
+            "name": "Disputed"
+          }
+        ]
+      }
+    },
+    {
+      "name": "DisputeOpened",
+      "type": {
+        "fields": [
+          {
+            "name": "deal",
+            "type": "pubkey"
+          },
+          {
+            "name": "opener",
+            "type": "pubkey"
+          },
+          {
+            "name": "fallback_at",
+            "type": "i64"
+          }
+        ],
+        "kind": "struct"
+      }
+    },
+    {
+      "name": "SplitProposed",
+      "type": {
+        "fields": [
+          {
+            "name": "deal",
+            "type": "pubkey"
+          },
+          {
+            "name": "proposed_by",
+            "type": "pubkey"
+          },
+          {
+            "name": "buyer_bps",
+            "type": "u16"
+          },
+          {
+            "name": "expires_at",
+            "type": "i64"
+          }
+        ],
+        "kind": "struct"
+      }
+    },
+    {
+      "name": "SplitRevoked",
+      "type": {
+        "fields": [
+          {
+            "name": "deal",
+            "type": "pubkey"
+          },
+          {
+            "name": "by",
+            "type": "pubkey"
+          }
+        ],
+        "kind": "struct"
+      }
+    }
+  ],
+  "events": [
+    {
+      "discriminator": [
+        4,
+        136,
+        33,
+        73,
+        69,
+        218,
+        46,
+        49
+      ],
+      "name": "ArbitratorPaid"
+    },
+    {
+      "discriminator": [
+        27,
+        18,
+        50,
+        52,
+        104,
+        175,
+        46,
+        101
+      ],
+      "name": "DealCreated"
+    },
+    {
+      "discriminator": [
+        114,
+        17,
+        123,
+        80,
+        204,
+        69,
+        212,
+        71
+      ],
+      "name": "DealDelivered"
+    },
+    {
+      "discriminator": [
+        41,
+        213,
+        235,
+        64,
+        55,
+        168,
+        51,
+        76
+      ],
+      "name": "DealSettled"
+    },
+    {
+      "discriminator": [
+        239,
+        222,
+        102,
+        235,
+        193,
+        85,
+        1,
+        214
+      ],
+      "name": "DisputeOpened"
+    },
+    {
+      "discriminator": [
+        79,
+        18,
+        65,
+        165,
+        147,
+        244,
+        179,
+        235
+      ],
+      "name": "SplitProposed"
+    },
+    {
+      "discriminator": [
+        250,
+        231,
+        99,
+        252,
+        41,
+        189,
+        149,
+        213
+      ],
+      "name": "SplitRevoked"
+    }
+  ],
+  "errors": [
+    {
+      "code": 6000,
+      "name": "FeeTooHigh",
+      "msg": "Arbitrator fee is above 10%"
+    },
+    {
+      "code": 6001,
+      "name": "ZeroAmount",
+      "msg": "Amount must be greater than zero"
+    },
+    {
+      "code": 6002,
+      "name": "SameParty",
+      "msg": "Buyer and seller must be different wallets"
+    },
+    {
+      "code": 6003,
+      "name": "BadArbitrator",
+      "msg": "Arbitrator must be a third wallet, not the buyer or seller"
+    },
+    {
+      "code": 6004,
+      "name": "BadDeadline",
+      "msg": "Delivery period must be between 1 hour and 180 days"
+    },
+    {
+      "code": 6005,
+      "name": "BadReviewPeriod",
+      "msg": "Review period must be between 1 hour and 30 days"
+    },
+    {
+      "code": 6006,
+      "name": "BadArbitrationWindow",
+      "msg": "Arbitration window must be between 1 and 90 days"
+    },
+    {
+      "code": 6007,
+      "name": "TransferFeeTokenNotSupported",
+      "msg": "Tokens with transfer fees are not supported"
+    },
+    {
+      "code": 6008,
+      "name": "Unauthorized",
+      "msg": "Not allowed for this wallet"
+    },
+    {
+      "code": 6009,
+      "name": "WrongState",
+      "msg": "Deal is not in the right state for this action"
+    },
+    {
+      "code": 6010,
+      "name": "DeadlinePassed",
+      "msg": "Delivery deadline has passed"
+    },
+    {
+      "code": 6011,
+      "name": "DeadlineNotPassed",
+      "msg": "Delivery deadline has not passed yet"
+    },
+    {
+      "code": 6012,
+      "name": "ReviewWindowClosed",
+      "msg": "Review window is closed"
+    },
+    {
+      "code": 6013,
+      "name": "ReviewWindowOpen",
+      "msg": "Review window is still open"
+    },
+    {
+      "code": 6014,
+      "name": "ArbitrationWindowOpen",
+      "msg": "Arbitration window is still open"
+    },
+    {
+      "code": 6015,
+      "name": "BadSplit",
+      "msg": "Split must be between 0 and 10000 basis points"
+    },
+    {
+      "code": 6016,
+      "name": "NoProposal",
+      "msg": "No split proposal from the other party"
+    },
+    {
+      "code": 6017,
+      "name": "ProposalChanged",
+      "msg": "The proposal changed; check the new split"
+    },
+    {
+      "code": 6018,
+      "name": "VaultShort",
+      "msg": "Vault holds less than the deal amount"
+    },
+    {
+      "code": 6019,
+      "name": "MathOverflow",
+      "msg": "Math overflow"
+    },
+    {
+      "code": 6020,
+      "name": "MintNotAllowed",
+      "msg": "Only USDC and SOL are supported"
+    },
+    {
+      "code": 6021,
+      "name": "ProposalExpired",
+      "msg": "The split proposal has expired"
+    },
+    {
+      "code": 6022,
+      "name": "ArbitrationWindowClosed",
+      "msg": "The arbitration window has closed; only the fallback split applies now"
+    },
+    {
+      "code": 6023,
+      "name": "ConsentMissing",
+      "msg": "The seller's and arbitrator's signed consent to these exact terms is required"
+    },
+    {
+      "code": 6024,
+      "name": "ConsentExpired",
+      "msg": "The signed consent has expired"
+    }
+  ]
+}

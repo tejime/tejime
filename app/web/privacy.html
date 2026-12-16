@@ -1,0 +1,75 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy · Tejime</title>
+<link rel="icon" href="data:image/svg+xml,<svg xmlns=%22http://www.w3.org/2000/svg%22 viewBox=%220 0 100 100%22><text y=%22.9em%22 font-size=%2290%22>手</text></svg>">
+<style>
+  :root { --bg:#0e1116; --card:#171b22; --line:#262c36; --text:#e8ebf0; --dim:#8b93a1; --accent:#4f8cff; --ok:#2fb67c; --warn:#e5a83b; --bad:#e5534b; }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui,-apple-system,Segoe UI,Roboto,sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:460px; margin:0 auto; padding:24px 16px 48px; }
+  h1 { font-size:20px; margin:0 0 4px; }
+  .sub { color:var(--dim); font-size:14px; margin-bottom:20px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:14px; padding:16px; margin-bottom:14px; }
+  .row { display:flex; justify-content:space-between; gap:12px; padding:6px 0; border-bottom:1px solid var(--line); font-size:15px; }
+  .row:last-child { border-bottom:0; }
+  .row span:first-child { color:var(--dim); }
+  .row span:last-child { text-align:right; word-break:break-word; }
+  .big { font-size:28px; font-weight:650; }
+  .pill { display:inline-block; padding:2px 10px; border-radius:99px; font-size:13px; font-weight:600; background:var(--line); }
+  .Funded { background:#1d3557; color:#9cc3ff; } .Delivered { background:#3a2f12; color:#f5cf7a; } .Disputed { background:#3d1a1a; color:#ff9b95; }
+  button { width:100%; padding:14px; margin-top:10px; border:0; border-radius:12px; font:inherit; font-weight:600; cursor:pointer; background:var(--accent); color:#fff; }
+  button.secondary { background:var(--line); color:var(--text); }
+  button.danger { background:#5a1f1f; color:#ffb4ae; }
+  button:disabled { opacity:.5; cursor:default; }
+  .note { color:var(--dim); font-size:13px; margin-top:8px; }
+  .msg { padding:12px; border-radius:10px; margin-top:12px; font-size:14px; }
+  .msg.ok { background:#123526; color:#8fe3bd; } .msg.err { background:#3d1a1a; color:#ff9b95; } .msg.info { background:#1a2333; color:#a9c4ef; }
+  input[type=range] { width:100%; margin-top:8px; }
+  a { color:var(--accent); }
+  .mono { font-family: ui-monospace, Menlo, monospace; font-size:13px; }
+  .addr { word-break: break-all; max-width: 62%; font-size:12px; }
+</style>
+<style> main h2 { font-size:17px; margin:22px 0 6px; } main p, main li { line-height:1.55; } main ul { padding-left:20px; } table { width:100%; border-collapse:collapse; font-size:13px; } th, td { border-bottom:1px solid #2a3140; padding:6px 4px; vertical-align:top; } </style>
+</head>
+<body>
+<main>
+<p><a href="./">← Tejime</a></p>
+<h1>Privacy</h1>
+<p class="note">Last updated 15 December 2026. Tejime currently runs on Solana's test network (devnet).</p>
+
+<p>Tejime is a website (tejime.io) and a Telegram bot (@tejimebot) that help people use an open-source Solana program to settle deals. This page explains what they store, for how long, and what you can delete. Contact: <a href="mailto:privacy@tejime.io">privacy@tejime.io</a>.</p>
+
+<h2>What the bot stores</h2>
+<table>
+<tr><th style="text-align:left">Data</th><th style="text-align:left">Why</th><th style="text-align:left">Kept until</th></tr>
+<tr><td>Your Telegram user ID and username</td><td>So people can name you with @username</td><td>You send /forget</td></tr>
+<tr><td>Your verified wallet address</td><td>To link your wallet to your Telegram account after you sign the check message</td><td>/forget, or 12 months without using the bot</td></tr>
+<tr><td>The day you last used the bot</td><td>For the 12-month limit above</td><td>/forget</td></tr>
+<tr><td>Unfunded deal proposals: parties' wallets, amount, token, terms, chat ID</td><td>To show the deal and check it when funded</td><td>Funded, or 3 days</td></tr>
+<tr><td>Open deals: chat ID, parties, deal address</td><td>To post updates in the chat</td><td>The deal settles</td></tr>
+<tr><td>Wallet-check requests</td><td>To match your signature</td><td>15 minutes</td></tr>
+<tr><td>Times you used commands</td><td>Spam limits</td><td>2 days</td></tr>
+</table>
+<p>This is stored with our host, Netlify. The website uses no cookies and no analytics. Tejime never asks for, sees or stores your seed phrase or private keys, and it holds no keys that can move deal funds.</p>
+
+<h2>What is public by nature</h2>
+<ul>
+<li><b>The blockchain.</b> Deals, wallet addresses, amounts and a fingerprint of the terms are recorded on Solana. Anyone can see them, and no one can delete them.</li>
+<li><b>Telegram chats.</b> Everything the bot posts in a group, including wallets, amounts and terms, is visible to that group's members. Use a private group with just the people in the deal.</li>
+<li><b>Funding links.</b> A funding link contains the deal terms. Anyone you forward it to can read them. The page removes them from your browser's address bar once loaded. If you use "Open in Phantom" or "Open in Solflare", the link passes through that wallet's servers.</li>
+</ul>
+
+<h2>Other services involved</h2>
+<p>Telegram (messages), Netlify (hosting and storage), a Solana RPC provider (reads and sends blockchain data, and sees your IP address and the wallets you look up), and your wallet app. Each has its own privacy policy.</p>
+
+<h2>Deleting your data</h2>
+<p>Send <code>/forget</code> to @tejimebot. It deletes your verified wallet, username record, last-active day, wallet-check requests and any unfunded deal proposals you're part of. Records of open deals you're in are kept so the other parties still get updates, and are deleted when the deal settles.</p>
+<p>/forget can't delete: anything on the blockchain, messages already posted in Telegram chats, or our host's short-lived logs and backups. If you use the bot again, your username is stored again.</p>
+<p>For anything else, including a copy of what we hold about you, email <a href="mailto:privacy@tejime.io">privacy@tejime.io</a>.</p>
+<footer class="note" style="margin-top:28px"><a href="./terms.html">Terms</a> · <a href="./privacy.html">Privacy</a></footer>
+</main>
+</body>
+</html>

@@ -1,0 +1,15 @@
+[package]
+name = "fake_emitter"
+version = "0.1.0"
+edition = "2021"
+
+# Test-only attacker program: writes whatever bytes it is given as a
+# "Program data:" log line, to check that the bot ignores events that
+# don't come from Tejime itself.
+[lib]
+crate-type = ["cdylib", "lib"]
+
+[dependencies]
+solana-program = "=2.3.0"
+
+[workspace]

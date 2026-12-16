@@ -1,0 +1,29 @@
+{
+  "name": "escrow-app",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "bot": "node bot/index.js",
+    "test": "node shared/selftest.js",
+    "test:chain": "node tests/integration.js",
+    "build": "esbuild web/app.js --bundle --format=esm --platform=browser --target=es2020 --minify --define:global=globalThis --outfile=web/app.bundle.js"
+  },
+  "dependencies": {
+    "@netlify/blobs": "^11.1.13",
+    "@netlify/functions": "^7.0.0",
+    "@noble/curves": "^1.9.7",
+    "@noble/hashes": "^1.8.0",
+    "@solana/web3.js": "^1.98.0",
+    "buffer": "^6.0.3",
+    "dotenv": "^16.4.5",
+    "grammy": "^1.30.0"
+  },
+  "overrides": {
+    "uuid": "^11.1.0"
+  },
+  "devDependencies": {
+    "esbuild": "^0.25.12",
+    "litesvm": "^1.6.4"
+  },
+  "license": "Apache-2.0"
+}
