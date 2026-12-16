@@ -11,7 +11,7 @@
   "dependencies": {
     "@netlify/blobs": "^11.1.13",
     "@netlify/functions": "^7.0.0",
-    "@noble/curves": "^1.9.7",
+    "@noble/curves": "^2.5.0",
     "@noble/hashes": "^1.8.0",
     "@solana/web3.js": "^1.98.0",
     "buffer": "^6.0.3",
