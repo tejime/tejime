@@ -124,10 +124,12 @@ if (prev.cluster !== cluster) otherHosts.push(new URL(prev.rpc).hostname);
 const SKIP = new Set(["node_modules", "target", ".git", ".netlify", "keys"]);
 const problems = [];
 (function walk(dir) {
-  for (const name of readdirSync(dir)) {
+  for (const ent of readdirSync(dir, { withFileTypes: true })) {
+    const name = ent.name;
     if (SKIP.has(name)) continue;
     const p = join(dir, name);
-    if (statSync(p).isDirectory()) { walk(p); continue; }
+    if (ent.isDirectory()) { walk(p); continue; }
+    if (!ent.isFile()) continue;
     if (!/\.(js|mjs|rs|toml|json|md|html|sh|example)$/.test(name)) continue;
     const buf = readFileSync(p); // read once; size checked on what was read
     if (buf.length > 5_000_000) continue;
