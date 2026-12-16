@@ -349,11 +349,12 @@ function whatHappensNext(d, fmt, sellerNet, n, fallbackAt) {
     rows.push(["Arbitrator rules", `Any split, until ${when(fallbackAt)}. Their ${pct(d.arbitratorFeeBps)} fee is the same whatever they decide.`]);
     rows.push(["Arbitrator never rules", `Anyone can apply the agreed fallback, ${pct(d.fallbackBuyerBps)} to the buyer and ${pct(10000 - d.fallbackBuyerBps)} to the seller, ${due(fallbackAt + 1)}. No arbitrator fee.`]);
   }
-  rows.push(["Any time", "Buyer and seller can agree their own split; one proposes, the other accepts."]);
+  rows.push(["Any time", "Buyer and seller can agree their own split; one proposes, the other accepts. Together they can also push back the current deadline or replace the arbitrator."]);
   return `<div class="card">
       <div class="sub" style="margin:0">What happens next</div>
       ${rows.map(([k, v]) => `<div class="row"><span>${k}</span><span>${v}</span></div>`).join("")}
       <div class="note">The funds are in this deal's vault, controlled only by the program's rules. The seller and the arbitrator both signed these terms before funding: the program refuses a deal without both signatures. <a href="./?a=program">Verify the program</a></div>
+      ${tokenFor(d.mint).symbol === "USDC" ? `<div class="note">USDC's issuer, Circle, can freeze any USDC account. If it ever froze this vault, no one (including the program) could move the funds until Circle unfroze it. SOL deals don't carry this risk.</div>` : ""}
     </div>`;
 }
 
@@ -401,12 +402,17 @@ async function renderDeal() {
       <div class="row"><span>Arbitrator fee</span><span>${pct(d.arbitratorFeeBps)} of the deal, taken from any ruling</span></div>
       <div class="row"><span>Fallback split</span><span>${pct(d.fallbackBuyerBps)} buyer / ${pct(10000 - d.fallbackBuyerBps)} seller</span></div>
       ${d.state === "Disputed" ? `<div class="row"><span>Arbitrator can rule until</span><span>${when(fallbackAt)}</span></div>` : ""}
+      ${d.amendCount ? `<div class="row"><span>Changed by agreement</span><span>${d.amendCount} time${d.amendCount > 1 ? "s" : ""}</span></div>` : ""}
       ${hasProposal ? `<div class="row"><span>Proposed split</span><span>${pct(d.proposedBuyerBps)} buyer / ${pct(10000 - d.proposedBuyerBps)} seller, by the ${d.proposedBy.equals(d.buyer) ? "buyer" : "seller"}, ${proposalLive ? "open until " + when(proposalExpiresAt) : "expired"}</span></div>` : ""}
     </div>
+    ${evidenceCard(d)}
     ${whatHappensNext(d, fmt, sellerNet, n, fallbackAt)}
     <div class="card" id="act"></div>
+    ${(isBuyer || isSeller) ? amendCard(d) : ""}
     ${await unwrapBox()}`;
   bindUnwrap();
+  bindEvidence(d);
+  if (isBuyer || isSeller) bindAmend(d, addr);
 
   const act = $("act");
   if (!me) { act.innerHTML = `<div class="note">Connect your wallet to take action.</div>`; return; }
@@ -467,9 +473,15 @@ async function renderDeal() {
   }
   if (myProposal) btn("revoke", "Withdraw my split proposal", "secondary");
   if (isBuyer && d.state !== "Disputed") btn("release", `✅ Release ${fmt(sellerNet)} to seller`, "", "Only release once you've received what you paid for. This can't be undone.");
-  if (isSeller && d.state === "Funded" && n <= d.deliveryDeadline) btn("deliver", "📦 Mark as delivered", "", `Starts the buyer's ${d.reviewPeriod / 3600}h review window.`);
+  if (isSeller && d.state === "Funded" && n <= d.deliveryDeadline) {
+    btn("deliver", "📦 Mark as delivered", "", `Starts the buyer's ${d.reviewPeriod / 3600}h review window.`);
+    parts.push(fileField("proof-deliver", "Optional: attach proof of delivery (a file, screenshot or export). Only its fingerprint goes on-chain; the file never leaves your device. Share the file itself in the chat."));
+  }
   for (const [id, label, note] of crank) btn(id, label, "", note);
-  if (d.state === "Delivered" && n <= d.reviewDeadline) btn("dispute", "⚠️ Open a dispute", "danger", `Sends the decision to the arbitrator you both chose. Their ${pct(d.arbitratorFeeBps)} fee comes out of the deal whatever they decide. You can still agree on a split yourselves.`);
+  if (d.state === "Delivered" && n <= d.reviewDeadline) {
+    btn("dispute", "⚠️ Open a dispute", "danger", `Sends the decision to the arbitrator you both chose. Their ${pct(d.arbitratorFeeBps)} fee comes out of the deal whatever they decide. You can still agree on a split yourselves.`);
+    parts.push(fileField("proof-dispute", "Optional: attach your evidence. Only its fingerprint goes on-chain; the file stays on your device. Share the file with the arbitrator."));
+  }
 
   const sl = splitSlider("prop", d, fmt, null);
   parts.push(`<div style="margin-top:16px"><b>Propose a split</b><div class="note">The other side has 7 days to accept. Proposals are cleared when the deal is marked delivered or disputed.</div>${sl.html}<button id="propose" class="secondary">Propose this split</button></div>`);
@@ -484,10 +496,173 @@ async function renderDeal() {
   bindCrank();
   on("revoke", () => send([E.revokeSplitIx(programId, me, addr)]));
   on("cancel", () => settle("cancel_by_seller", false), () => "Cancel the deal and refund the buyer in full?");
-  on("deliver", () => send([E.markDeliveredIx(programId, me, addr)]));
-  on("dispute", () => send([E.openDisputeIx(programId, me, addr)]), () => "Open a dispute? The arbitrator you both chose will decide.");
+  on("deliver", async () => send([E.markDeliveredIx(programId, me, addr, await fileHash("proof-deliver"))]));
+  on("dispute", async () => send([E.openDisputeIx(programId, me, addr, await fileHash("proof-dispute"))]), () => "Open a dispute? The arbitrator you both chose will decide.");
   on("accept", () => settle("accept_split", true, d.proposedBuyerBps), () => "Accept this split? The deal settles right away.");
   on("propose", () => send([E.proposeSplitIx(programId, me, addr, sl.bps())]));
+}
+
+// ---------------------------------------------------------------- evidence
+
+const ZERO32 = "00".repeat(32);
+const fileField = (id, note) => `<div class="note">${note}</div><input type="file" id="${id}" style="margin:4px 0 12px">`;
+
+/** SHA-256 of the chosen file, computed in the browser; undefined if none chosen. */
+async function fileHash(id) {
+  const f = $(id)?.files?.[0];
+  if (!f) return undefined;
+  if (f.size > 200 * 1024 * 1024) throw new Error("That file is over 200 MB. Attach a smaller export or a zip of the key parts.");
+  return new Uint8Array(await crypto.subtle.digest("SHA-256", await f.arrayBuffer()));
+}
+
+function evidenceCard(d) {
+  const rows = [];
+  if (d.deliveryEvidence !== ZERO32) rows.push(["Seller's delivery proof", d.deliveryEvidence]);
+  if (d.disputeEvidence !== ZERO32) rows.push(["Dispute evidence", d.disputeEvidence]);
+  if (!rows.length) return "";
+  return `<div class="card">
+    <div class="sub" style="margin:0">Evidence fingerprints</div>
+    ${rows.map(([k, v]) => `<div class="row"><span>${k}</span><span class="mono addr">${v}</span></div>`).join("")}
+    <div class="note">Each is the SHA-256 of a file a party attached. The files themselves were shared off-chain. Check one: <input type="file" id="ev-check"></div>
+    <div id="ev-result" class="note"></div></div>`;
+}
+
+function bindEvidence(d) {
+  const el = $("ev-check");
+  if (!el) return;
+  el.onchange = async () => {
+    try {
+      const h = E.toHex(await fileHash("ev-check"));
+      const which = h === d.deliveryEvidence ? "the seller's delivery proof" : h === d.disputeEvidence ? "the dispute evidence" : null;
+      $("ev-result").innerHTML = which ? `✅ This file matches ${which}, byte for byte.` : "❌ This file doesn't match either fingerprint.";
+    } catch (e) { $("ev-result").textContent = e.message; }
+  };
+}
+
+// -------------------------------------------------------------- amendments
+
+const ROLE_LETTER = { buyer: "b", seller: "s", arbitrator: "g" };
+const encodeAmend = (a) => btoa(JSON.stringify(a)).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, "");
+const toB64 = (u8) => btoa(String.fromCharCode(...u8));
+const runningDeadline = (d) => d.state === "Funded" ? ["Delivery deadline", d.deliveryDeadline]
+  : d.state === "Delivered" ? ["Review window", d.reviewDeadline] : ["Arbitrator's deadline", d.disputeOpenedAt + d.arbitrationWindow];
+
+function amendCard(d) {
+  const [label, at] = runningDeadline(d);
+  return `<div class="card">
+    <div class="sub" style="margin:0">Change the deal (both sides must agree)</div>
+    <div class="note">Push back the ${label.toLowerCase()} (now ${when(at)}) and/or replace the arbitrator. You sign first; the change applies only once the other side${" "}(and any new arbitrator) sign too.</div>
+    <label class="note">Extra days <input type="number" id="am-days" min="0" max="${E.MAX_EXTENSION_DAYS}" value="0" style="width:80px"></label>
+    <label class="note">Arbitrator <input id="am-arb" class="mono" value="${d.arbitrator.toBase58()}" style="width:100%"></label>
+    <button id="am-sign" class="secondary">✍️ Sign this change</button>
+    <div id="am-out"></div></div>`;
+}
+
+function bindAmend(d, addr) {
+  const b = $("am-sign");
+  if (!b) return;
+  b.onclick = async () => {
+    try {
+      if (!wallet?.signMessage) throw new Error("This wallet can't sign messages. Try Phantom or Solflare.");
+      const days = Number($("am-days").value);
+      if (!Number.isInteger(days) || days < 0 || days > E.MAX_EXTENSION_DAYS) throw new Error(`Extra days must be a whole number from 0 to ${E.MAX_EXTENSION_DAYS}.`);
+      let arb;
+      try { arb = new PublicKey($("am-arb").value.trim()); } catch { throw new Error("That arbitrator address isn't valid."); }
+      if (arb.equals(d.buyer) || arb.equals(d.seller)) throw new Error("The arbitrator must be a third wallet.");
+      if (!days && arb.equals(d.arbitrator)) throw new Error("That changes nothing.");
+      const a = { n: d.amendCount, st: E.STATES.indexOf(d.state), arb: arb.toBase58(), ext: days * 86400, exp: now() + 3 * 86400 };
+      history.replaceState(null, "", `?a=amend&deal=${addr.toBase58()}&p=${encodeAmend(a)}`);
+      await route(); // the amendment view signs and shares
+    } catch (e) { flash("err", esc(e.message)); }
+  };
+}
+
+async function renderAmend() {
+  let addr, a;
+  try {
+    addr = new PublicKey(q.get("deal"));
+    const raw = q.get("p").replace(/-/g, "+").replace(/_/g, "/");
+    a = JSON.parse(atob(raw));
+    if (Object.keys(a).sort().join() !== "arb,exp,ext,n,st") throw 0;
+    new PublicKey(a.arb);
+  } catch { $("app").innerHTML = `<div class="msg err">This change link is broken or was altered.</div>`; return; }
+  const info = await conn.getAccountInfo(addr);
+  if (!info) { $("app").innerHTML = `<div class="card">This deal is closed.</div>`; return; }
+  const d = E.verifyDealAccount(info, addr, programId);
+  const back = `<a href="./?deal=${addr.toBase58()}">Back to the deal</a>`;
+  if (d.amendCount !== a.n || E.STATES.indexOf(d.state) !== a.st) {
+    $("app").innerHTML = `<div class="msg err">The deal has changed since this request was made, so these signatures no longer apply. Start a new change from the deal page. ${back}</div>`; return;
+  }
+  if (a.exp < now()) { $("app").innerHTML = `<div class="msg err">This change request expired ${esc(when(a.exp))}. ${back}</div>`; return; }
+  const digest = E.amendDigest({ program: programId, deal: addr, amendCount: a.n, state: a.st, newArbitrator: a.arb, extendBy: a.ext, consentExpires: a.exp });
+  const swap = a.arb !== d.arbitrator.toBase58();
+  const keyOf = { buyer: d.buyer.toBase58(), seller: d.seller.toBase58(), arbitrator: a.arb };
+  const needed = ["buyer", "seller", ...(swap ? ["arbitrator"] : [])];
+  const sigs = {};
+  for (const role of needed) {
+    const v = q.get(ROLE_LETTER[role]);
+    if (!v) continue;
+    const sig = b64u(v);
+    try { if (ed25519.verify(sig, new TextEncoder().encode(E.amendMessage(role, digest, a.exp)), new PublicKey(keyOf[role]).toBytes())) sigs[role] = sig; } catch {}
+  }
+  const [label, at] = runningDeadline(d);
+  const changes = [];
+  if (a.ext) changes.push(`<div class="row"><span>${label}</span><span>${esc(when(at))} → ${esc(when(Math.max(at, now()) + a.ext))} (+${a.ext / 86400} days)</span></div>`);
+  if (swap) changes.push(`<div class="row"><span>Arbitrator</span><span class="mono addr">${esc(d.arbitrator.toBase58())} → ${esc(a.arb)}</span></div>`);
+  const status = needed.map((r) => `${sigs[r] ? "✅" : "⏳"} ${r}`).join(" · ");
+  $("app").innerHTML = `
+    <div class="msg">Proposed change to a deal of ${esc(E.fromBaseUnits(d.amount, tokenFor(d.mint).decimals))} ${tokenFor(d.mint).symbol}. It applies only when the buyer, the seller${swap ? " and the new arbitrator" : ""} have all agreed. Valid until ${esc(when(a.exp))}.</div>
+    <div class="card">${changes.join("")}<div class="note">Signatures: ${status}</div></div>
+    <div class="card" id="act"></div>
+    <div class="note">${back}</div>`;
+  const act = $("act");
+  const role = me ? Object.keys(keyOf).find((r) => needed.includes(r) && keyOf[r] === me.toBase58()) : null;
+  const shareLink = () => {
+    const u = new URL(location.href);
+    for (const [r, s] of Object.entries(sigs)) u.searchParams.set(ROLE_LETTER[r], toB64(s).replace(/\+/g, "-").replace(/\//g, "_").replace(/=+$/, ""));
+    return u.toString();
+  };
+  const announce = () => fetch("/api/amend", { method: "POST", headers: { "content-type": "application/json" },
+    body: JSON.stringify({ deal: addr.toBase58(), a, sigs: Object.fromEntries(Object.entries(sigs).map(([r, s]) => [ROLE_LETTER[r], toB64(s)])) }) })
+    .then((r) => r.json()).catch(() => ({}));
+  const isParty = role === "buyer" || role === "seller";
+  const other = role === "buyer" ? "seller" : "buyer";
+  const canSubmit = isParty && sigs[other] && (!swap || sigs.arbitrator);
+  const shareBox = () => `<div class="note">Send this link to whoever still needs to sign:</div>
+    <input class="mono" readonly value="${esc(shareLink())}" style="width:100%" onclick="this.select()">`;
+
+  if (!me) { act.innerHTML = `<div class="note">Connect your wallet to sign or apply this change.</div>${shareBox()}`; return; }
+  if (canSubmit) {
+    act.innerHTML = `<button id="apply">🔧 Apply this change</button><div class="note">The ${other}${swap ? " and the new arbitrator have" : " has"} signed. Applying it is your agreement.</div>`;
+    $("apply").onclick = (ev) => run(ev.target, async () => {
+      const list = [{ role: other, key: keyOf[other], sig: sigs[other] }, ...(swap ? [{ role: "arbitrator", key: a.arb, sig: sigs.arbitrator }] : [])];
+      const sig = await send(E.amendIxs(programId, me, addr, digest, { newArbitrator: a.arb, extendBy: a.ext, consentExpires: a.exp }, list));
+      history.replaceState(null, "", `?deal=${addr.toBase58()}`);
+      return sig;
+    });
+    return;
+  }
+  if (!role) { act.innerHTML = `<div class="note">This wallet isn't asked to sign this change.</div>${shareBox()}`; return; }
+  if (sigs[role]) { act.innerHTML = `<div class="msg ok">You've signed. Waiting for the others.</div>${shareBox()}`; return; }
+  if (!wallet?.signMessage) { act.innerHTML = `<div class="msg err">This wallet can't sign messages. Try Phantom or Solflare.</div>`; return; }
+  const message = E.amendMessage(role, digest, a.exp);
+  act.innerHTML = `<div class="note">Your wallet will show this text. Signing moves no funds; it's your agreement to exactly the change above.${role === "arbitrator" ? " As the new arbitrator you'd decide a split if there's a dispute, for the deal's agreed fee. Tejime doesn't appoint or pay you." : ""}</div>
+    <pre class="mono" style="white-space:pre-wrap;font-size:12px">${esc(message)}</pre>
+    <button id="sign">✍️ Sign as ${role}</button>`;
+  $("sign").onclick = async (ev) => {
+    ev.target.disabled = true;
+    try {
+      const r = await wallet.signMessage(new TextEncoder().encode(message), "utf8");
+      const sig = new Uint8Array(r?.signature || r);
+      if (!ed25519.verify(sig, new TextEncoder().encode(message), me.toBytes())) throw new Error("Your wallet returned a signature that doesn't match.");
+      sigs[role] = sig;
+      history.replaceState(null, "", shareLink());
+      const out = await announce();
+      await route();
+      if (out?.posted) flash("ok", "Signed. The bot posted the change in your deal chat.");
+      else flash("ok", "Signed. Send the link below to the others.");
+    } catch (e) { ev.target.disabled = false; flash("err", esc(e.message || "Signing was cancelled.")); }
+  };
 }
 
 // Received SOL arrives as wrapped SOL. One tap turns it back into normal SOL.
@@ -604,7 +779,8 @@ async function route() {
   q = new URLSearchParams(location.search);
   renderWallet();
   try {
-    if (q.get("deal")) await renderDeal();
+    if (q.get("a") === "amend" && q.get("deal")) await renderAmend();
+    else if (q.get("deal")) await renderDeal();
     else if (q.get("a") === "create" && (q.get("p") || createParam)) await renderCreate();
     else if (q.get("a") === "verify") await renderVerify();
     else if (q.get("a") === "consent") await renderConsent();

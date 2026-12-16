@@ -101,6 +101,10 @@
     },
     {
       "name": "mark_delivered",
+      "docs": [
+        "`evidence_hash`: optional fingerprint of the delivery proof (all zeros",
+        "for none). Only the hash goes on-chain; the proof itself stays private."
+      ],
       "discriminator": [
         240,
         118,
@@ -121,13 +125,24 @@
           "writable": true
         }
       ],
-      "args": []
+      "args": [
+        {
+          "name": "evidence_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
     },
     {
       "name": "open_dispute",
       "docs": [
         "Only after delivery, during the review window. Before delivery the",
-        "buyer is covered by refund_after_deadline and the seller by cancel."
+        "buyer is covered by refund_after_deadline and the seller by cancel.",
+        "`evidence_hash`: optional fingerprint of the opener's evidence."
       ],
       "discriminator": [
         137,
@@ -149,7 +164,17 @@
           "writable": true
         }
       ],
-      "args": []
+      "args": [
+        {
+          "name": "evidence_hash",
+          "type": {
+            "array": [
+              "u8",
+              32
+            ]
+          }
+        }
+      ]
     },
     {
       "name": "propose_split",
@@ -575,6 +600,57 @@
       ]
     },
     {
+      "name": "amend_deal",
+      "docs": [
+        "Buyer and seller jointly change an open deal: push the running deadline",
+        "back by `extend_by` seconds and/or replace the arbitrator. The caller",
+        "is one party; the other party (and a new arbitrator) must have signed",
+        "the amendment, carried as Ed25519 instructions like the deal consent.",
+        "",
+        "The running deadline is the delivery deadline (Funded), the review",
+        "deadline (Delivered) or the arbitrator's deadline (Disputed). It is",
+        "extended from now if it has already passed. A consent covers the",
+        "deal's current state and amendment count, so it can be used only once."
+      ],
+      "discriminator": [
+        169,
+        173,
+        249,
+        122,
+        254,
+        170,
+        88,
+        92
+      ],
+      "accounts": [
+        {
+          "name": "caller",
+          "signer": true
+        },
+        {
+          "name": "deal",
+          "writable": true
+        },
+        {
+          "name": "instructions"
+        }
+      ],
+      "args": [
+        {
+          "name": "new_arbitrator",
+          "type": "pubkey"
+        },
+        {
+          "name": "extend_by",
+          "type": "i64"
+        },
+        {
+          "name": "consent_expires",
+          "type": "i64"
+        }
+      ]
+    },
+    {
       "name": "fallback_settle",
       "docs": [
         "The arbitrator never acted within the agreed window: anyone can",
@@ -634,7 +710,7 @@
   ],
   "accounts": [
     {
-      "name": "escrow::Deal",
+      "name": "Deal",
       "discriminator": [
         125,
         223,
@@ -738,7 +814,7 @@
             "name": "state",
             "type": {
               "defined": {
-                "name": "escrow::DealState"
+                "name": "DealState"
               }
             }
           },
@@ -761,8 +837,74 @@
           {
             "name": "vault_bump",
             "type": "u8"
+          },
+          {
+            "name": "delivery_evidence",
+            "docs": [
+              "Fingerprint of the seller's delivery proof (zeros if none)."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "dispute_evidence",
+            "docs": [
+              "Fingerprint of the dispute opener's evidence (zeros if none)."
+            ],
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
+          },
+          {
+            "name": "amend_count",
+            "docs": [
+              "Number of amendments so far; part of every amendment consent."
+            ],
+            "type": "u16"
           }
         ]
+      }
+    },
+    {
+      "name": "DealAmended",
+      "type": {
+        "fields": [
+          {
+            "name": "deal",
+            "type": "pubkey"
+          },
+          {
+            "name": "amend_count",
+            "type": "u16"
+          },
+          {
+            "docs": [
+              "0 funded (delivery deadline), 1 delivered (review), 2 disputed (arbitrator)"
+            ],
+            "name": "state",
+            "type": "u8"
+          },
+          {
+            "name": "arbitrator",
+            "type": "pubkey"
+          },
+          {
+            "name": "extend_by",
+            "type": "i64"
+          },
+          {
+            "name": "new_deadline",
+            "type": "i64"
+          }
+        ],
+        "kind": "struct"
       }
     },
     {
@@ -829,6 +971,15 @@
           {
             "name": "review_deadline",
             "type": "i64"
+          },
+          {
+            "name": "evidence_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           }
         ],
         "kind": "struct"
@@ -901,6 +1052,15 @@
           {
             "name": "fallback_at",
             "type": "i64"
+          },
+          {
+            "name": "evidence_hash",
+            "type": {
+              "array": [
+                "u8",
+                32
+              ]
+            }
           }
         ],
         "kind": "struct"
@@ -960,6 +1120,19 @@
         49
       ],
       "name": "ArbitratorPaid"
+    },
+    {
+      "discriminator": [
+        43,
+        134,
+        152,
+        145,
+        52,
+        221,
+        33,
+        19
+      ],
+      "name": "DealAmended"
     },
     {
       "discriminator": [
@@ -1165,6 +1338,16 @@
       "code": 6024,
       "name": "ConsentExpired",
       "msg": "The signed consent has expired"
+    },
+    {
+      "code": 6025,
+      "name": "BadExtension",
+      "msg": "An extension must be between 0 and 180 days"
+    },
+    {
+      "code": 6026,
+      "name": "NothingToAmend",
+      "msg": "The amendment changes nothing"
     }
   ]
 }

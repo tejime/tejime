@@ -21,7 +21,7 @@ export const INACTIVE_TTL = 365 * 86400; // verified wallets of users silent for
 export const LIMITS = {
   proposeBuyer: [5, 3600], proposeBuyerDay: [20, 86400],
   proposeSeller: [10, 86400], proposeChat: [30, 86400], proposeGlobal: [500, 86400],
-  wallet: [5, 3600], forget: [3, 3600], consent: [30, 600],
+  wallet: [5, 3600], forget: [3, 3600], consent: [30, 600], amend: [30, 600],
 };
 
 /** Sliding-window limit. Returns true (and records the hit) if under the limit. */
@@ -231,6 +231,86 @@ export async function recordConsent(cfg, store, api, hash, role, sig, nowSec = M
       { ...opts, reply_markup: { inline_keyboard: [[{ text: "💳 Buyer: fund the deal", url: fundingLink(cfg.webUrl, params, sellerSig, arbSig) }]] } });
   }
   return { done: true };
+}
+
+// ------------------------------------------------------------ amendments
+
+const AMEND_ROLES = { b: "buyer", s: "seller", g: "arbitrator" };
+
+/**
+ * Check an amendment link payload: { n, st, arb, ext, exp } (amendment count,
+ * state index, new arbitrator, extension in seconds, consent expiry).
+ */
+export function checkAmendParams(a) {
+  const keys = Object.keys(a || {}).sort().join();
+  if (keys !== "arb,exp,ext,n,st") throw new Error("Bad amendment link");
+  const int = (v, lo, hi) => Number.isInteger(v) && v >= lo && v <= hi;
+  if (!int(a.n, 0, 65535) || !int(a.st, 0, 2) || !int(a.ext, 0, E.MAX_EXTENSION_DAYS * 86400) || !int(a.exp, 1_700_000_000, 4_000_000_000))
+    throw new Error("Bad amendment link");
+  new PublicKey(a.arb);
+  return a;
+}
+
+export function amendLink(webUrl, deal, a, sigs) {
+  const q = new URLSearchParams({ a: "amend", deal, p: Buffer.from(JSON.stringify(a)).toString("base64url") });
+  for (const r of ["b", "s", "g"]) if (sigs[r]) q.set(r, Buffer.from(sigs[r], "base64").toString("base64url"));
+  return `${webUrl}/?${q}`;
+}
+
+/** Plain-words summary of an amendment. */
+export function amendSummary(d, a, fmtWallet = (w) => `<code>${w}</code>`) {
+  const parts = [];
+  const what = ["delivery deadline", "review window", "arbitrator's deadline"][a.st];
+  if (a.ext) parts.push(`push the ${what} back ${Math.round(a.ext / 3600) % 24 === 0 ? a.ext / 86400 + " day(s)" : Math.round(a.ext / 3600) + "h"}`);
+  if (a.arb !== d.arbitrator.toBase58()) parts.push(`replace the arbitrator with ${fmtWallet(a.arb)}`);
+  return parts.join(" and ");
+}
+
+/**
+ * Record signatures on a proposed amendment to an open deal and post progress
+ * to the deal's chat. Every signature is checked against the amendment the
+ * program will rebuild from the deal's current on-chain state; a stale or
+ * forged one is refused. Throws a user-facing error.
+ */
+export async function recordAmendment(cfg, store, api, conn, dealAddr, a, sigs, nowSec = Math.floor(Date.now() / 1000)) {
+  checkAmendParams(a);
+  if (a.exp < nowSec) throw new Error("This change request has expired.");
+  const rec = await store.get("d:" + dealAddr);
+  const d = await chainDeal(conn, cfg, dealAddr);
+  if (!d) throw new Error("This deal isn't open.");
+  if (d.amendCount !== a.n || E.STATES.indexOf(d.state) !== a.st) throw new Error("The deal has changed since this request was made. Start a new one from the deal page.");
+  const digest = E.amendDigest({ program: cfg.programId, deal: dealAddr, amendCount: a.n, state: a.st, newArbitrator: a.arb, extendBy: a.ext, consentExpires: a.exp });
+  const keyOf = { b: d.buyer.toBase58(), s: d.seller.toBase58(), g: a.arb };
+  const good = {};
+  for (const [r, b64] of Object.entries(sigs || {})) {
+    if (!AMEND_ROLES[r] || typeof b64 !== "string" || b64.length > 200) throw new Error("Bad request");
+    if (r === "g" && a.arb === d.arbitrator.toBase58()) continue; // no new arbitrator to sign
+    let ok = false;
+    try { ok = ed25519.verify(Uint8Array.from(Buffer.from(b64, "base64")), new TextEncoder().encode(E.amendMessage(AMEND_ROLES[r], digest, a.exp)), new PublicKey(keyOf[r]).toBytes()); } catch {}
+    if (!ok) throw new Error(`The ${AMEND_ROLES[r]}'s signature doesn't match this change.`);
+    good[r] = b64;
+  }
+  if (!Object.keys(good).length) throw new Error("No signature");
+  const swap = a.arb !== d.arbitrator.toBase58();
+  const ready = (good.b || good.s) && (!swap || good.g); // either party can submit with the other's signature
+  if (!rec) return { ready, posted: false }; // not a deal this bot tracks: the page's link still works
+  const id = E.toHex(digest);
+  const link = amendLink(cfg.webUrl, dealAddr, a, good);
+  const opts = { parse_mode: "HTML", link_preview_options: { is_disabled: true } };
+  let posted = false;
+  for (const r of Object.keys(good)) {
+    if (!(await store.create(`amann:${id}:${r}`, Date.now()))) continue;
+    posted = true;
+    const who = AMEND_ROLES[r];
+    const name = r === "b" ? await nameOf(store, rec.buyerId) : r === "s" ? await nameOf(store, rec.sellerId) : null;
+    const missing = [!good.b && !good.s ? "the buyer or seller" : null, swap && !good.g ? "the new arbitrator" : null].filter(Boolean);
+    const other = good.b && !good.s ? "the seller" : good.s && !good.b ? "the buyer" : "either side";
+    const next = missing.length ? `Still needed: ${missing.join(" and ")}.` : `Ready: ${other} can open the link and apply it.`;
+    await deliver(store, api, rec.chatId,
+      `🔧 ${name ? "@" + esc(name) + " (" + who + ")" : "The " + who} signed a change to the deal: ${amendSummary(d, a)}. Valid until ${date(a.exp)}. ${next}`,
+      { ...opts, reply_markup: { inline_keyboard: [[{ text: "Review the change", url: link }]] } });
+  }
+  return { ready, posted };
 }
 
 /** Delete a pending deal and its consent records. */
@@ -571,14 +651,37 @@ ${await label(store, p.sellerId, p.seller)}: deliver by ${date(d.deliveryDeadlin
 
   // Everything else: the deal must still exist, match what we tracked, and be in the state the event claims.
   const d = await chainDeal(conn, cfg, ev.deal);
-  if (!d || d.buyer.toBase58() !== rec.buyer || d.seller.toBase58() !== rec.seller || d.arbitrator.toBase58() !== rec.arbitrator) return;
+  if (!d || d.buyer.toBase58() !== rec.buyer || d.seller.toBase58() !== rec.seller) return;
+
+  if (ev.name === "DealAmended") {
+    // Only announce the latest amendment, as the account now shows it.
+    if (d.amendCount !== ev.amendCount || d.arbitrator.toBase58() !== ev.arbitrator) return;
+    const swapped = ev.arbitrator !== rec.arbitrator;
+    const oldArbId = rec.arbId;
+    if (swapped) {
+      rec.arbitrator = ev.arbitrator;
+      rec.arbId = (await store.get("vwo:" + ev.arbitrator)) || null; // a verified bot user, if any
+      await store.set("d:" + ev.deal, rec);
+    }
+    const what = { Funded: "Delivery deadline", Delivered: "Review window", Disputed: "Arbitrator's deadline" }[ev.state];
+    const lines = [`🔧 <b>Deal changed</b> by agreement. ${tx}`];
+    if (ev.extendBy) lines.push(`${what} is now ${date(ev.newDeadline)}.`);
+    if (swapped) lines.push(`New arbitrator: ${await label(store, rec.arbId, rec.arbitrator)}. The previous arbitrator can no longer rule on this deal.`);
+    if (swapped && oldArbId) await post(oldArbId, `ℹ️ You've been replaced as arbitrator on a deal, by agreement of the buyer and seller. You no longer need to act. ${tx}`);
+    if (swapped && rec.arbId && d.state === "Disputed")
+      await post(rec.arbId, `⚖️ You're now the arbitrator on a disputed deal. Decide before ${date(d.disputeOpenedAt + d.arbitrationWindow)}, or the agreed fallback split applies. ${tx}`, dealLink(ev.deal), "Review deal");
+    return post(rec.chatId, lines.join("\n"), dealLink(ev.deal), "Open deal");
+  }
+  if (d.arbitrator.toBase58() !== rec.arbitrator) return;
+  const proof = (h) => h && h !== "00".repeat(32)
+    ? `\nEvidence fingerprint: <code>${h.slice(0, 16)}…</code>. Share the file itself here; anyone can check it matches on the deal page.` : "";
 
   switch (ev.name) {
     case "DealDelivered":
       if (d.state !== "Delivered" && d.state !== "Disputed") return;
       return post(rec.chatId,
         `📦 ${S} marked the deal <b>delivered</b>. ${tx}
-${B}: release or open a dispute by ${date(d.reviewDeadline)}. If neither happens, the seller can claim after that.`,
+${B}: release or open a dispute by ${date(d.reviewDeadline)}. If neither happens, the seller can claim after that.${proof(ev.evidenceHash)}`,
         dealLink(ev.deal), "Open deal");
     case "DisputeOpened": {
       if (d.state !== "Disputed") return;
@@ -591,7 +694,7 @@ ${B}: release or open a dispute by ${date(d.reviewDeadline)}. If neither happens
       return post(rec.chatId,
         `⚠️ <b>Dispute opened</b> by the ${by}. ${tx}
 ${await label(store, rec.arbId, rec.arbitrator)} (the arbitrator you both chose) decides the split. If they don't by ${date(fallbackAt)}, either side can apply the agreed fallback.
-You can still settle on your own split at any time from the deal page. Post evidence here.`,
+You can still settle on your own split at any time from the deal page. Post evidence here.${proof(ev.evidenceHash)}`,
         dealLink(ev.deal), "Open deal");
     }
     case "SplitProposed": {
@@ -767,6 +870,10 @@ export async function cleanupPending(store, conn = null, nowMs = Date.now()) {
       const t = typeof at === "number" ? at : at?.at;
       if (!t || t < nowMs - 7 * 864e5) await store.del(k);
     }
+  }
+  for (const k of await store.list("amann:")) {
+    const at = await store.get(k);
+    if (typeof at !== "number" || at < nowMs - 30 * 864e5) await store.del(k);
   }
   for (const k of await store.list("ev:")) {
     const at = await store.get(k);

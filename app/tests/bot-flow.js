@@ -154,4 +154,62 @@ await step("the real buyer's funding, with both signed consents, is announced", 
   assert.match(last("sendMessage").text, /Funded/);
 });
 
+// ------------------------------------------------- evidence and amendments
+const dealAddr = E.dealPda(PID, kBuyer.publicKey, BigInt(params.dealId)).toBase58();
+const chainDeal = async () => E.verifyDealAccount(await conn.getAccountInfo(new PublicKey(dealAddr), "finalized"), dealAddr, PID);
+await conn.confirmTransaction(await conn.requestAirdrop(kSeller.publicKey, LAMPORTS_PER_SOL), "confirmed");
+
+await step("delivery with a proof fingerprint is announced with the fingerprint", async () => {
+  const proof = new Uint8Array(32).fill(0x5a);
+  await pollAfter(await send([kSeller], [E.markDeliveredIx(PID, kSeller.publicKey, new PublicKey(dealAddr), proof)]));
+  const m = last("sendMessage").text;
+  assert.match(m, /marked the deal <b>delivered<\/b>/);
+  assert.ok(m.includes("5a".repeat(8)), "fingerprint missing from the chat message");
+});
+
+const amendSig = (kp, role, a) => {
+  const digest = E.amendDigest({ program: cfg.programId, deal: dealAddr, amendCount: a.n, state: a.st, newArbitrator: a.arb, extendBy: a.ext, consentExpires: a.exp });
+  return Buffer.from(ed25519.sign(new TextEncoder().encode(E.amendMessage(role, digest, a.exp)), kp.secretKey.slice(0, 32))).toString("base64");
+};
+let a1;
+await step("amendment signatures are checked against the deal on-chain and announced once each", async () => {
+  const d = await chainDeal();
+  a1 = { n: d.amendCount, st: 1, arb: kThief.publicKey.toBase58(), ext: 2 * 86400, exp: Math.floor(Date.now() / 1000) + 3600 };
+  const { recordAmendment } = await import("../bot/core.js");
+  await assert.rejects(recordAmendment(cfg, store, bot.api, conn, dealAddr, a1, { b: amendSig(kThief, "buyer", a1) }), /buyer's signature doesn't match/);
+  await assert.rejects(recordAmendment(cfg, store, bot.api, conn, dealAddr, { ...a1, n: 5 }, { b: amendSig(kBuyer, "buyer", { ...a1, n: 5 }) }), /has changed/);
+  await assert.rejects(recordAmendment(cfg, store, bot.api, conn, dealAddr, { ...a1, st: 0 }, { b: amendSig(kBuyer, "buyer", { ...a1, st: 0 }) }), /has changed/);
+  await assert.rejects(recordAmendment(cfg, store, bot.api, conn, dealAddr, { ...a1, evil: 1 }, {}), /Bad amendment/);
+  const r1 = await recordAmendment(cfg, store, bot.api, conn, dealAddr, a1, { b: amendSig(kBuyer, "buyer", a1) });
+  assert.deepEqual([!!r1.ready, r1.posted], [false, true]);
+  assert.match(last("sendMessage").text, /signed a change to the deal: push the review window back 2 day\(s\) and replace the arbitrator/);
+  assert.match(last("sendMessage").text, /Still needed: the new arbitrator/);
+  const n = sent.length;
+  const r2 = await recordAmendment(cfg, store, bot.api, conn, dealAddr, a1, { b: amendSig(kBuyer, "buyer", a1) });
+  assert.equal(r2.posted, false); assert.equal(sent.length, n, "announced twice");
+  const r3 = await recordAmendment(cfg, store, bot.api, conn, dealAddr, a1, { b: amendSig(kBuyer, "buyer", a1), g: amendSig(kThief, "arbitrator", a1) });
+  assert.equal(!!r3.ready, true);
+  assert.match(last("sendMessage").text, /Ready: the seller can open the link/);
+  const link = new URL(last("sendMessage").reply_markup.inline_keyboard[0][0].url);
+  assert.equal(link.searchParams.get("a"), "amend");
+  assert.ok(link.searchParams.get("b") && link.searchParams.get("g"));
+});
+
+await step("the applied amendment is announced; the bot follows the new arbitrator", async () => {
+  const d = await chainDeal();
+  const digest = E.amendDigest({ program: cfg.programId, deal: dealAddr, amendCount: a1.n, state: a1.st, newArbitrator: a1.arb, extendBy: a1.ext, consentExpires: a1.exp });
+  const list = [{ role: "buyer", key: kBuyer.publicKey, sig: Buffer.from(amendSig(kBuyer, "buyer", a1), "base64") },
+                { role: "arbitrator", key: kThief.publicKey, sig: Buffer.from(amendSig(kThief, "arbitrator", a1), "base64") }];
+  await pollAfter(await send([kSeller], E.amendIxs(PID, kSeller.publicKey, new PublicKey(dealAddr), digest,
+    { newArbitrator: a1.arb, extendBy: a1.ext, consentExpires: a1.exp }, list)));
+  const chat = [...sent].reverse().find((x) => x.method === "sendMessage" && String(x.payload.chat_id) === String(CHAT.id)).payload.text;
+  assert.match(chat, /Deal changed/); assert.match(chat, /Review window is now/); assert.match(chat, /New arbitrator: @thief_t/);
+  assert.ok(sent.some((x) => String(x.payload.chat_id) === "103" && /replaced as arbitrator/.test(x.payload.text)), "old arbitrator not told");
+  assert.equal((await store.get("d:" + dealAddr)).arbitrator, kThief.publicKey.toBase58());
+  assert.equal((await chainDeal()).reviewDeadline, d.reviewDeadline + 2 * 86400);
+  // Later events are still followed, and the new arbitrator is the one told about a dispute.
+  await pollAfter(await send([kBuyer], [E.openDisputeIx(PID, kBuyer.publicKey, new PublicKey(dealAddr))]));
+  assert.ok(sent.some((x) => String(x.payload.chat_id) === "104" && /You were chosen as arbitrator/.test(x.payload.text)), "new arbitrator not told of the dispute");
+});
+
 console.log(`\nbot-flow: ${passed} passed`);

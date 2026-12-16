@@ -117,3 +117,26 @@ console.log("selftest: deal-account verification passed");
   assert.equal(Buffer.from(E.consentMessage("seller", digest, 1_700_259_200)).toString("hex"), fx.consentMessage);
 }
 console.log("selftest: consent digest and message match the program");
+
+// Evidence fields, new events and amendment signing (fixtures from Rust).
+{
+  assert.equal(d.deliveryEvidence, "04".repeat(32));
+  assert.equal(d.disputeEvidence, "06".repeat(32));
+  assert.equal(d.amendCount, 3);
+  const [dl, dp, am] = E.parseEvents(frame(PID, 1, [line(fx.delivered), line(fx.disputed), line(fx.amended)]), PID);
+  assert.equal(dl.name, "DealDelivered"); assert.equal(dl.evidenceHash, "04".repeat(32)); assert.equal(dl.reviewDeadline, 1_700_900_000);
+  assert.equal(dp.name, "DisputeOpened"); assert.equal(dp.evidenceHash, "06".repeat(32)); assert.equal(dp.opener, pk(1).toBase58());
+  assert.equal(am.name, "DealAmended"); assert.equal(am.amendCount, 4); assert.equal(am.state, "Delivered");
+  assert.equal(am.arbitrator, pk(9).toBase58()); assert.equal(am.extendBy, 86_400); assert.equal(am.newDeadline, 1_700_986_400);
+  const digest = E.amendDigest({ program: pk(8), deal: pk(7), amendCount: 3, state: "Delivered", newArbitrator: pk(9),
+    extendBy: 86_400, consentExpires: 1_700_259_200 });
+  assert.equal(E.toHex(digest), fx.amendDigest);
+  assert.equal(Buffer.from(E.amendMessage("buyer", digest, 1_700_259_200)).toString("hex"), fx.amendMessage);
+  const deal = { buyer: pk(1), seller: pk(2), arbitrator: pk(5) };
+  assert.deepEqual(E.amendSigners(deal, pk(1), pk(5)), [{ role: "seller", key: pk(2).toBase58() }]);
+  assert.deepEqual(E.amendSigners(deal, pk(2), pk(9)).map((x) => x.role), ["buyer", "arbitrator"]);
+  assert.throws(() => E.amendSigners(deal, pk(5), pk(5)));
+  assert.throws(() => E.markDeliveredIx(pk(8), pk(2), pk(7), new Uint8Array(31)));
+  assert.equal(E.markDeliveredIx(pk(8), pk(2), pk(7)).data.length, 40);
+}
+console.log("selftest: evidence, amendments and new events match the program");

@@ -36,10 +36,10 @@ export const IX = Object.fromEntries(
   [
     "create_deal", "mark_delivered", "open_dispute", "propose_split", "revoke_split",
     "release", "claim_after_review", "refund_after_deadline", "cancel_by_seller",
-    "accept_split", "resolve_dispute", "fallback_settle",
+    "accept_split", "resolve_dispute", "fallback_settle", "amend_deal",
   ].map((n) => [n, disc(`global:${n}`)])
 );
-const EVENT_NAMES = ["DealCreated", "DealDelivered", "DisputeOpened", "SplitProposed", "SplitRevoked", "ArbitratorPaid", "DealSettled"];
+const EVENT_NAMES = ["DealCreated", "DealDelivered", "DisputeOpened", "SplitProposed", "SplitRevoked", "ArbitratorPaid", "DealSettled", "DealAmended"];
 const EVENT_BY_DISC = Object.fromEntries(EVENT_NAMES.map((n) => [hex(disc(`event:${n}`)), n]));
 const DEAL_DISC = hex(disc("account:Deal"));
 
@@ -222,8 +222,66 @@ function partyIx(programId, name, signer, deal, data = IX[name]) {
     data: Buffer.from(data),
   });
 }
-export const markDeliveredIx = (p, seller, deal) => partyIx(p, "mark_delivered", seller, deal);
-export const openDisputeIx = (p, caller, deal) => partyIx(p, "open_dispute", caller, deal);
+export const NO_EVIDENCE = new Uint8Array(32);
+const ev32 = (h) => { const u = h ? Uint8Array.from(h) : NO_EVIDENCE; if (u.length !== 32) throw new Error("evidence hash must be 32 bytes"); return u; };
+/** `evidenceHash`: optional 32-byte fingerprint (e.g. sha256 of a file); omit for none. */
+export const markDeliveredIx = (p, seller, deal, evidenceHash) =>
+  partyIx(p, "mark_delivered", seller, deal, new W().bytes(IX.mark_delivered).bytes(ev32(evidenceHash)).done());
+export const openDisputeIx = (p, caller, deal, evidenceHash) =>
+  partyIx(p, "open_dispute", caller, deal, new W().bytes(IX.open_dispute).bytes(ev32(evidenceHash)).done());
+
+// ------------------------------------------------------------- amendments
+
+const AMEND_DOMAIN = enc.encode("tejime-amend-v1");
+export const MAX_EXTENSION_DAYS = 180;
+
+/** Mirrors the program's amend_digest. state: "Funded" | "Delivered" | "Disputed" or 0..2. */
+export function amendDigest(t) {
+  const state = typeof t.state === "number" ? t.state : STATES.indexOf(t.state);
+  if (state < 0) throw new Error("bad state");
+  const parts = [AMEND_DOMAIN, new PublicKey(t.program).toBytes(), new PublicKey(t.deal).toBytes(), le(16, t.amendCount),
+    Uint8Array.of(state), new PublicKey(t.newArbitrator).toBytes(), le(64, t.extendBy), le(64, t.consentExpires)];
+  const all = new Uint8Array(parts.reduce((n, x) => n + x.length, 0));
+  let o = 0; for (const x of parts) { all.set(x, o); o += x.length; }
+  return sha256(all);
+}
+
+/** Mirrors the program's amend_message: the exact text a party signs. */
+export function amendMessage(role, digest, expires) {
+  return `Tejime deal amendment v1\nRole: ${role}\nAmendment digest: ${hex(digest)}\nValid until (unix): ${expires}`;
+}
+
+/**
+ * The signatures an amendment needs from people other than the caller: the
+ * other party, plus the new arbitrator if it changes. [{ role, key }]
+ */
+export function amendSigners(d, caller, newArbitrator) {
+  caller = new PublicKey(caller).toBase58();
+  const out = [];
+  if (caller === d.buyer.toBase58()) out.push({ role: "seller", key: d.seller.toBase58() });
+  else if (caller === d.seller.toBase58()) out.push({ role: "buyer", key: d.buyer.toBase58() });
+  else throw new Error("only the buyer or seller can submit an amendment");
+  if (new PublicKey(newArbitrator).toBase58() !== d.arbitrator.toBase58()) out.push({ role: "arbitrator", key: new PublicKey(newArbitrator).toBase58() });
+  return out;
+}
+
+/** amend_deal plus the Ed25519 checks for `sigs`: [{ role, key, sig }]. */
+export function amendIxs(programId, caller, dealAddr, digest, { newArbitrator, extendBy, consentExpires }, sigs) {
+  const checks = sigs.map(({ role, key, sig }) => Ed25519Program.createInstructionWithPublicKey({
+    publicKey: new PublicKey(key).toBytes(),
+    message: enc.encode(amendMessage(role, digest, consentExpires)),
+    signature: Uint8Array.from(sig),
+  }));
+  return [...checks, new TransactionInstruction({
+    programId,
+    keys: [
+      { pubkey: caller, isSigner: true, isWritable: false },
+      { pubkey: dealAddr, isSigner: false, isWritable: true },
+      { pubkey: SYSVAR_INSTRUCTIONS, isSigner: false, isWritable: false },
+    ],
+    data: new W().bytes(IX.amend_deal).bytes(new PublicKey(newArbitrator).toBytes()).i64(extendBy).i64(consentExpires).done(),
+  })];
+}
 export const revokeSplitIx = (p, caller, deal) => partyIx(p, "revoke_split", caller, deal);
 export const proposeSplitIx = (p, caller, deal, buyerBps) =>
   partyIx(p, "propose_split", caller, deal, new W().bytes(IX.propose_split).u16(buyerBps).done());
@@ -290,7 +348,8 @@ export function decodeDeal(data) {
     createdAt: r.i64(), deliveryDeadline: r.i64(), reviewPeriod: r.i64(), reviewDeadline: r.i64(),
     arbitrationWindow: r.i64(), disputeOpenedAt: r.i64(), termsHash: hex(r.bytes(32)),
     state: STATES[r.u8_()], proposedBy: r.pk(), proposedBuyerBps: r.u16(), proposedAt: r.i64(),
-    bump: r.u8_(), vaultBump: r.u8_(), _size: r.o,
+    bump: r.u8_(), vaultBump: r.u8_(), deliveryEvidence: hex(r.bytes(32)), disputeEvidence: hex(r.bytes(32)),
+    amendCount: r.u16(), _size: r.o,
   };
 }
 
@@ -341,8 +400,14 @@ function decodeEvent(u8) {
              mint: r.pk().toBase58(), amount: r.u64(), arbitratorFeeBps: r.u16(), fallbackBuyerBps: r.u16(),
              deliveryDeadline: r.i64(), termsHash: hex(r.bytes(32)) };
       break;
-    case "DealDelivered": ev = { reviewDeadline: r.i64() }; break;
-    case "DisputeOpened": ev = { opener: r.pk().toBase58(), fallbackAt: r.i64() }; break;
+    case "DealDelivered": ev = { reviewDeadline: r.i64(), evidenceHash: hex(r.bytes(32)) }; break;
+    case "DisputeOpened": ev = { opener: r.pk().toBase58(), fallbackAt: r.i64(), evidenceHash: hex(r.bytes(32)) }; break;
+    case "DealAmended": {
+      const amendCount = r.u16(), state = STATES[r.u8_()];
+      if (!state) return null;
+      ev = { amendCount, state, arbitrator: r.pk().toBase58(), extendBy: r.i64(), newDeadline: r.i64() };
+      break;
+    }
     case "SplitProposed": ev = { proposedBy: r.pk().toBase58(), buyerBps: r.u16(), expiresAt: r.i64() }; break;
     case "SplitRevoked": ev = { by: r.pk().toBase58() }; break;
     case "ArbitratorPaid": ev = { amount: r.u64() }; break;

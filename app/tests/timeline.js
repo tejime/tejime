@@ -9,6 +9,7 @@ import { getTransactionDecoder } from "@solana/kit";
 import { Keypair, LAMPORTS_PER_SOL, PublicKey, Transaction } from "@solana/web3.js";
 import * as E from "../web/escrow-client.js";
 import { consentedCreate } from "./consent-helper.js";
+import { ed25519 } from "@noble/curves/ed25519";
 import { CONFIG } from "../web/config.js";
 
 const PID = new PublicKey(CONFIG.programId);
@@ -271,6 +272,114 @@ step("split proposals: cleared on delivery and dispute, expire after 7 days, can
   fails("ProposalChanged", () => accept(d, d.buyer, 2000));
   accept(d, d.buyer, 2500);
   assert.equal(wsol(d.buyer.publicKey), E.previewSplit(AMOUNT, 2500).buyer);
+});
+
+// ---------------------------------------------------------------- evidence
+step("evidence: delivery and dispute fingerprints are stored and announced", () => {
+  const x = newDeal();
+  const proof = Uint8Array.from({ length: 32 }, (_, i) => i + 1);
+  const r = send([x.seller], [E.markDeliveredIx(PID, x.seller.publicKey, x.deal, proof)]);
+  assert.equal(dealOf(x).deliveryEvidence, E.toHex(proof));
+  const ev = E.parseEvents(r.logs(), PID).find((e) => e.name === "DealDelivered");
+  assert.equal(ev.evidenceHash, E.toHex(proof));
+  const counter = new Uint8Array(32).fill(0xab);
+  send([x.buyer], [E.openDisputeIx(PID, x.buyer.publicKey, x.deal, counter)]);
+  assert.equal(dealOf(x).disputeEvidence, "ab".repeat(32));
+  assert.equal(dealOf(x).deliveryEvidence, E.toHex(proof), "the seller's fingerprint is kept");
+  const y = newDeal(); deliver(y);
+  assert.equal(dealOf(y).deliveryEvidence, "00".repeat(32), "no fingerprint = zeros");
+});
+
+// --------------------------------------------------------------- amendments
+const enc = new TextEncoder();
+function amend(x, caller, signers, { newArbitrator, extendBy = 0, expires = now() + 3600, roleOverride = {}, digestOverride = {} } = {}) {
+  const d = dealOf(x);
+  newArbitrator = newArbitrator ?? d.arbitrator;
+  const terms = { program: PID, deal: x.deal, amendCount: d.amendCount, state: d.state, newArbitrator, extendBy, consentExpires: expires, ...digestOverride };
+  const digest = E.amendDigest(terms);
+  const sigs = signers.map(({ role, kp: k }) => ({ role, key: k.publicKey,
+    sig: ed25519.sign(enc.encode(E.amendMessage(roleOverride[role] ?? role, digest, expires)), k.secretKey.slice(0, 32)) }));
+  return send([caller], E.amendIxs(PID, caller.publicKey, x.deal, digest, { newArbitrator, extendBy, consentExpires: expires }, sigs));
+}
+
+step("amend: buyer and seller extend the delivery deadline", () => {
+  const x = newDeal({ days: 2 });
+  const before = dealOf(x).deliveryDeadline;
+  const r = amend(x, x.buyer, [{ role: "seller", kp: x.seller }], { extendBy: 3 * DAY });
+  assert.equal(dealOf(x).deliveryDeadline, before + 3 * DAY);
+  assert.equal(dealOf(x).amendCount, 1);
+  const ev = E.parseEvents(r.logs(), PID).find((e) => e.name === "DealAmended");
+  assert.equal(ev.state, "Funded"); assert.equal(ev.newDeadline, before + 3 * DAY);
+  warp(2 * DAY + 10);
+  fails("DeadlineNotPassed", () => settle(x, "refund_after_deadline", x.buyer));
+  deliver(x); // still in time thanks to the extension
+});
+
+step("amend: a passed deadline is extended from now", () => {
+  const x = newDeal({ days: 1 });
+  warp(2 * DAY);
+  amend(x, x.seller, [{ role: "buyer", kp: x.buyer }], { extendBy: DAY });
+  assert.equal(dealOf(x).deliveryDeadline, now() + DAY);
+});
+
+step("amend: extends the review window when delivered", () => {
+  const x = newDeal(); deliver(x);
+  const before = dealOf(x).reviewDeadline;
+  amend(x, x.seller, [{ role: "buyer", kp: x.buyer }], { extendBy: 5 * DAY });
+  assert.equal(dealOf(x).reviewDeadline, before + 5 * DAY);
+  assert.equal(dealOf(x).deliveryDeadline > 0, true);
+});
+
+step("amend: swap the arbitrator mid-dispute; the old one can no longer rule", () => {
+  const x = newDeal({ window: 3 }); deliver(x); dispute(x);
+  const fresh = kp();
+  amend(x, x.buyer, [{ role: "seller", kp: x.seller }, { role: "arbitrator", kp: fresh }], { newArbitrator: fresh.publicKey, extendBy: 2 * DAY });
+  const d = dealOf(x);
+  assert.ok(d.arbitrator.equals(fresh.publicKey));
+  fails("Unauthorized", () => resolve(x, 5000));
+  warp(4 * DAY); // past the original 3-day window, inside the extended one
+  fails("ArbitrationWindowOpen", () => settle(x, "fallback_settle", x.buyer));
+  send([fresh], E.resolveIxs(PID, FEE, fresh.publicKey, x.deal, dealOf(x), 10000));
+  assert.equal(account(x.deal), null, "settled by the new arbitrator");
+});
+
+step("amend: refused without the other party, the new arbitrator, or with bad values", () => {
+  const x = newDeal();
+  const fresh = kp(), stranger = kp();
+  fails("ConsentMissing", () => amend(x, x.buyer, [], { extendBy: DAY }));                                     // no seller
+  fails("ConsentMissing", () => amend(x, x.buyer, [{ role: "buyer", kp: x.buyer }], { extendBy: DAY }));        // self-signed only
+  fails("ConsentMissing", () => amend(x, x.buyer, [{ role: "seller", kp: x.seller }], { newArbitrator: fresh.publicKey })); // new arb didn't sign
+  refused("ConsentMissing", () => amend(x, x.buyer, [{ role: "seller", kp: x.seller }], { extendBy: DAY, roleOverride: { seller: "buyer" } })); // wrong role text
+  fails("ConsentMissing", () => amend(x, x.buyer, [{ role: "seller", kp: x.seller }], { extendBy: DAY, digestOverride: { extendBy: 90 * DAY } })); // signed other terms
+  fails("ConsentMissing", () => amend(x, x.buyer, [{ role: "seller", kp: stranger }], { extendBy: DAY }));      // wrong key
+  fails("Unauthorized", () => amend(x, stranger, [{ role: "seller", kp: x.seller }], { extendBy: DAY }));
+  fails("Unauthorized", () => amend(x, x.arb, [{ role: "seller", kp: x.seller }], { extendBy: DAY }));          // old arbitrator can't amend
+  fails("NothingToAmend", () => amend(x, x.buyer, [{ role: "seller", kp: x.seller }], {}));
+  fails("BadExtension", () => amend(x, x.buyer, [{ role: "seller", kp: x.seller }], { extendBy: 181 * DAY }));
+  fails("BadExtension", () => amend(x, x.buyer, [{ role: "seller", kp: x.seller }], { extendBy: -1 }));
+  fails("BadArbitrator", () => amend(x, x.buyer, [{ role: "seller", kp: x.seller }, { role: "arbitrator", kp: x.seller }], { newArbitrator: x.seller.publicKey }));
+  fails("ConsentExpired", () => amend(x, x.buyer, [{ role: "seller", kp: x.seller }], { extendBy: DAY, expires: now() - 1 }));
+  assert.equal(dealOf(x).amendCount, 0);
+});
+
+step("amend: a signed amendment can't be replayed or used in another state", () => {
+  const x = newDeal();
+  const d = dealOf(x);
+  const expires = now() + 3600;
+  const terms = { program: PID, deal: x.deal, amendCount: d.amendCount, state: d.state, newArbitrator: d.arbitrator, extendBy: DAY, consentExpires: expires };
+  const digest = E.amendDigest(terms);
+  const sig = ed25519.sign(enc.encode(E.amendMessage("seller", digest, expires)), x.seller.secretKey.slice(0, 32));
+  const ixs = () => E.amendIxs(PID, x.buyer.publicKey, x.deal, digest, { newArbitrator: d.arbitrator, extendBy: DAY, consentExpires: expires },
+    [{ role: "seller", key: x.seller.publicKey, sig }]);
+  send([x.buyer], ixs());
+  fails("ConsentMissing", () => send([x.buyer], ixs())); // amendment count moved on
+  const y = newDeal();
+  const dy = dealOf(y);
+  const funded = E.amendDigest({ program: PID, deal: y.deal, amendCount: 0, state: "Funded", newArbitrator: dy.arbitrator, extendBy: DAY, consentExpires: expires });
+  const sigY = ed25519.sign(enc.encode(E.amendMessage("seller", funded, expires)), y.seller.secretKey.slice(0, 32));
+  deliver(y); // state changes before the buyer uses the seller's signature
+  fails("ConsentMissing", () => send([y.buyer], E.amendIxs(PID, y.buyer.publicKey, y.deal, funded,
+    { newArbitrator: dy.arbitrator, extendBy: DAY, consentExpires: expires }, [{ role: "seller", key: y.seller.publicKey, sig: sigY }])));
 });
 
 console.log(`\ntimeline: ${passed} passed`);

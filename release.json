@@ -3,9 +3,9 @@
   "programId": "91hFvY7h9Q9sv56p5aKDaC4gJMjWg4FhmsgUU9Kb3ouv",
   "feeWallet": "CgR66wXmige1qWmZkHBEdpiiLxg7A58X7WrYQCTbUzgT",
   "rpcOrigin": "https://api.devnet.solana.com",
-  "programSha256": "952a092582a7d4c64dfadabd34296c76a8b7ca49e00ab6c4deee2f1c233d226c",
-  "programBytes": 323776,
-  "builtAt": "2026-12-16T02:28:15.691Z",
+  "programSha256": "c2b5e826102d24dd43ba40cf7428da226d6a3c35a4b0e845b85203290d5b2c53",
+  "programBytes": 338976,
+  "builtAt": "2026-12-16T05:49:22.205Z",
   "gitCommit": null,
   "gitDirty": null,
   "toolchain": {

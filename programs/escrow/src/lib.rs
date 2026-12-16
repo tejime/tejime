@@ -8,7 +8,8 @@
 //!                          arbitrator must each have signed a consent to
 //!                          these exact terms (see "Consent" below); the
 //!                          program checks both signatures before funding
-//!   mark_delivered         seller -> starts the buyer's review window
+//!   mark_delivered         seller -> starts the buyer's review window; may
+//!                          record a fingerprint (hash) of the delivery proof
 //!   release                buyer  -> seller paid
 //!   claim_after_review     seller -> paid if buyer stayed silent
 //!   refund_after_deadline  buyer  -> full refund if never delivered
@@ -17,7 +18,11 @@
 //!                          buyer + seller agree on any split, any time; a
 //!                          proposal lasts 7 days and is cleared when the deal
 //!                          moves to Delivered or Disputed
-//!   open_dispute           buyer or seller, during the review window
+//!   open_dispute           buyer or seller, during the review window; may
+//!                          record a fingerprint (hash) of their evidence
+//!   amend_deal             buyer + seller jointly extend the running deadline
+//!                          and/or replace the arbitrator (the new arbitrator
+//!                          must consent too); signed like the deal consent
 //!   resolve_dispute        the arbitrator chosen by the parties splits the
 //!                          funds, only inside the arbitration window
 //!   fallback_settle        arbitrator never acted -> agreed fallback split
@@ -70,6 +75,7 @@ pub const MAX_ARBITRATION_WINDOW: i64 = 90 * 86_400; // 90 days
 pub const MIN_DELIVERY_PERIOD: i64 = 60 * 60; // 1 hour
 pub const MAX_DELIVERY_PERIOD: i64 = 180 * 86_400; // 180 days
 pub const PROPOSAL_TTL: i64 = 7 * 86_400; // a split proposal lasts 7 days
+pub const MAX_EXTENSION: i64 = 180 * 86_400; // longest extension per amendment
 const BPS: u128 = 10_000;
 
 #[program]
@@ -182,6 +188,9 @@ pub mod escrow {
         d.proposed_at = 0;
         d.bump = ctx.bumps.deal;
         d.vault_bump = ctx.bumps.vault;
+        d.delivery_evidence = [0; 32];
+        d.dispute_evidence = [0; 32];
+        d.amend_count = 0;
 
         emit!(DealCreated {
             deal: d.key(),
@@ -198,21 +207,25 @@ pub mod escrow {
         Ok(())
     }
 
-    pub fn mark_delivered(ctx: Context<SellerAction>) -> Result<()> {
+    /// `evidence_hash`: optional fingerprint of the delivery proof (all zeros
+    /// for none). Only the hash goes on-chain; the proof itself stays private.
+    pub fn mark_delivered(ctx: Context<SellerAction>, evidence_hash: [u8; 32]) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let d = &mut ctx.accounts.deal;
         require!(d.state == DealState::Funded, EscrowError::WrongState);
         require!(now <= d.delivery_deadline, EscrowError::DeadlinePassed);
         d.state = DealState::Delivered;
         d.review_deadline = now.checked_add(d.review_period).ok_or(EscrowError::MathOverflow)?;
+        d.delivery_evidence = evidence_hash;
         clear_proposal(d);
-        emit!(DealDelivered { deal: d.key(), review_deadline: d.review_deadline });
+        emit!(DealDelivered { deal: d.key(), review_deadline: d.review_deadline, evidence_hash });
         Ok(())
     }
 
     /// Only after delivery, during the review window. Before delivery the
     /// buyer is covered by refund_after_deadline and the seller by cancel.
-    pub fn open_dispute(ctx: Context<PartyAction>) -> Result<()> {
+    /// `evidence_hash`: optional fingerprint of the opener's evidence.
+    pub fn open_dispute(ctx: Context<PartyAction>, evidence_hash: [u8; 32]) -> Result<()> {
         let now = Clock::get()?.unix_timestamp;
         let caller = ctx.accounts.caller.key();
         let d = &mut ctx.accounts.deal;
@@ -221,11 +234,13 @@ pub mod escrow {
         require!(now <= d.review_deadline, EscrowError::ReviewWindowClosed);
         d.state = DealState::Disputed;
         d.dispute_opened_at = now;
+        d.dispute_evidence = evidence_hash;
         clear_proposal(d);
         emit!(DisputeOpened {
             deal: d.key(),
             opener: caller,
             fallback_at: now + d.arbitration_window,
+            evidence_hash,
         });
         Ok(())
     }
@@ -338,6 +353,83 @@ pub mod escrow {
         Ok(())
     }
 
+    /// Buyer and seller jointly change an open deal: push the running deadline
+    /// back by `extend_by` seconds and/or replace the arbitrator. The caller
+    /// is one party; the other party (and a new arbitrator) must have signed
+    /// the amendment, carried as Ed25519 instructions like the deal consent.
+    ///
+    /// The running deadline is the delivery deadline (Funded), the review
+    /// deadline (Delivered) or the arbitrator's deadline (Disputed). It is
+    /// extended from now if it has already passed. A consent covers the
+    /// deal's current state and amendment count, so it can be used only once.
+    pub fn amend_deal(
+        ctx: Context<Amend>,
+        new_arbitrator: Pubkey,
+        extend_by: i64,
+        consent_expires: i64,
+    ) -> Result<()> {
+        let now = Clock::get()?.unix_timestamp;
+        let caller = ctx.accounts.caller.key();
+        let deal_key = ctx.accounts.deal.key();
+        let d = &mut ctx.accounts.deal;
+        require!(caller == d.buyer || caller == d.seller, EscrowError::Unauthorized);
+        require!((0..=MAX_EXTENSION).contains(&extend_by), EscrowError::BadExtension);
+        let swap = new_arbitrator != d.arbitrator;
+        require!(swap || extend_by > 0, EscrowError::NothingToAmend);
+        if swap {
+            require!(
+                new_arbitrator != d.buyer && new_arbitrator != d.seller && new_arbitrator != Pubkey::default(),
+                EscrowError::BadArbitrator
+            );
+        }
+        require!(now <= consent_expires, EscrowError::ConsentExpired);
+
+        let digest = amend_digest(&AmendTerms {
+            program: crate::ID,
+            deal: deal_key,
+            amend_count: d.amend_count,
+            state: d.state as u8,
+            new_arbitrator,
+            extend_by,
+            consent_expires,
+        });
+        let (other, other_role) = if caller == d.buyer { (d.seller, "seller") } else { (d.buyer, "buyer") };
+        let mut expected = vec![(other, amend_message(other_role, &digest, consent_expires))];
+        if swap {
+            expected.push((new_arbitrator, amend_message("arbitrator", &digest, consent_expires)));
+        }
+        verify_consents(&ctx.accounts.instructions, &expected)?;
+
+        let new_deadline = match d.state {
+            DealState::Funded => {
+                d.delivery_deadline = extend(d.delivery_deadline, now, extend_by)?;
+                d.delivery_deadline
+            }
+            DealState::Delivered => {
+                d.review_deadline = extend(d.review_deadline, now, extend_by)?;
+                d.review_deadline
+            }
+            DealState::Disputed => {
+                // The arbitrator's deadline is dispute_opened_at + window, so
+                // move the start of the window.
+                let to = extend(arbitration_deadline(d), now, extend_by)?;
+                d.dispute_opened_at = to.checked_sub(d.arbitration_window).ok_or(EscrowError::MathOverflow)?;
+                to
+            }
+        };
+        d.arbitrator = new_arbitrator;
+        d.amend_count = d.amend_count.checked_add(1).ok_or(EscrowError::MathOverflow)?;
+        emit!(DealAmended {
+            deal: deal_key,
+            amend_count: d.amend_count,
+            state: d.state as u8,
+            arbitrator: new_arbitrator,
+            extend_by,
+            new_deadline,
+        });
+        Ok(())
+    }
+
     /// The arbitrator never acted within the agreed window: anyone can
     /// trigger the fallback split agreed at creation. No arbitrator fee.
     pub fn fallback_settle(ctx: Context<Settle>) -> Result<()> {
@@ -401,15 +493,54 @@ pub fn consent_digest(t: &ConsentTerms) -> [u8; 32] {
     .to_bytes()
 }
 
-/// The exact text a party signs. Kept short so both fit in one transaction.
-pub fn consent_message(role: &str, digest: &[u8; 32], expires: i64) -> Vec<u8> {
+fn to_hex(digest: &[u8; 32]) -> String {
     const HEX: &[u8; 16] = b"0123456789abcdef";
     let mut hex = String::with_capacity(64);
     for b in digest {
         hex.push(HEX[(b >> 4) as usize] as char);
         hex.push(HEX[(b & 15) as usize] as char);
     }
+    hex
+}
+
+/// The exact text a party signs. Kept short so both fit in one transaction.
+pub fn consent_message(role: &str, digest: &[u8; 32], expires: i64) -> Vec<u8> {
+    let hex = to_hex(digest);
     format!("Tejime deal consent v1\nRole: {role}\nDeal digest: {hex}\nValid until (unix): {expires}").into_bytes()
+}
+
+pub const AMEND_DOMAIN: &[u8] = b"tejime-amend-v1";
+
+/// Everything an amendment consent covers. `amend_count` and `state` make a
+/// signed amendment usable once, and only in the state it was signed for.
+pub struct AmendTerms {
+    pub program: Pubkey,
+    pub deal: Pubkey,
+    pub amend_count: u16,
+    pub state: u8,
+    pub new_arbitrator: Pubkey,
+    pub extend_by: i64,
+    pub consent_expires: i64,
+}
+
+pub fn amend_digest(t: &AmendTerms) -> [u8; 32] {
+    hashv(&[
+        AMEND_DOMAIN,
+        t.program.as_ref(),
+        t.deal.as_ref(),
+        &t.amend_count.to_le_bytes(),
+        &[t.state],
+        t.new_arbitrator.as_ref(),
+        &t.extend_by.to_le_bytes(),
+        &t.consent_expires.to_le_bytes(),
+    ])
+    .to_bytes()
+}
+
+/// The exact text a party signs to agree to an amendment.
+pub fn amend_message(role: &str, digest: &[u8; 32], expires: i64) -> Vec<u8> {
+    let hex = to_hex(digest);
+    format!("Tejime deal amendment v1\nRole: {role}\nAmendment digest: {hex}\nValid until (unix): {expires}").into_bytes()
 }
 
 /// Require, for each (key, message), an Ed25519 program instruction earlier in
@@ -460,6 +591,11 @@ fn verify_consents(instructions: &AccountInfo, expected: &[(Pubkey, Vec<u8>)]) -
 /// Last second the arbitrator may rule. fallback_settle opens one second later.
 fn arbitration_deadline(d: &Deal) -> i64 {
     d.dispute_opened_at.saturating_add(d.arbitration_window)
+}
+
+/// A deadline pushed back by `by` seconds, counted from now if it has passed.
+fn extend(deadline: i64, now: i64, by: i64) -> Result<i64> {
+    Ok(deadline.max(now).checked_add(by).ok_or(EscrowError::MathOverflow)?)
 }
 
 fn clear_proposal(d: &mut Deal) {
@@ -623,6 +759,20 @@ pub struct SellerAction<'info> {
 }
 
 #[derive(Accounts)]
+pub struct Amend<'info> {
+    pub caller: Signer<'info>,
+    #[account(
+        mut,
+        seeds = [b"deal", deal.buyer.as_ref(), &deal.deal_id.to_le_bytes()],
+        bump = deal.bump
+    )]
+    pub deal: Account<'info, Deal>,
+    /// CHECK: the instructions sysvar, read to find the amendment signatures.
+    #[account(address = ix_sysvar::ID)]
+    pub instructions: UncheckedAccount<'info>,
+}
+
+#[derive(Accounts)]
 pub struct PartyAction<'info> {
     pub caller: Signer<'info>,
     #[account(mut)]
@@ -706,6 +856,12 @@ pub struct Deal {
     pub proposed_at: i64,
     pub bump: u8,
     pub vault_bump: u8,
+    /// Fingerprint of the seller's delivery proof (zeros if none).
+    pub delivery_evidence: [u8; 32],
+    /// Fingerprint of the dispute opener's evidence (zeros if none).
+    pub dispute_evidence: [u8; 32],
+    /// Number of amendments so far; part of every amendment consent.
+    pub amend_count: u16,
 }
 
 #[derive(AnchorSerialize, AnchorDeserialize, Clone, Copy, PartialEq, Eq, InitSpace)]
@@ -744,6 +900,7 @@ pub struct DealCreated {
 pub struct DealDelivered {
     pub deal: Pubkey,
     pub review_deadline: i64,
+    pub evidence_hash: [u8; 32],
 }
 
 #[event]
@@ -751,6 +908,18 @@ pub struct DisputeOpened {
     pub deal: Pubkey,
     pub opener: Pubkey,
     pub fallback_at: i64,
+    pub evidence_hash: [u8; 32],
+}
+
+#[event]
+pub struct DealAmended {
+    pub deal: Pubkey,
+    pub amend_count: u16,
+    /// 0 funded (delivery deadline), 1 delivered (review), 2 disputed (arbitrator)
+    pub state: u8,
+    pub arbitrator: Pubkey,
+    pub extend_by: i64,
+    pub new_deadline: i64,
 }
 
 #[event]
@@ -838,6 +1007,10 @@ pub enum EscrowError {
     ConsentMissing,
     #[msg("The signed consent has expired")]
     ConsentExpired,
+    #[msg("An extension must be between 0 and 180 days")]
+    BadExtension,
+    #[msg("The amendment changes nothing")]
+    NothingToAmend,
 }
 
 // ------------------------------------------------------------------ tests
@@ -949,6 +1122,7 @@ mod layout_fixtures {
             delivery_deadline: 1_700_600_000, review_period: 259_200, review_deadline: 1_700_900_000,
             arbitration_window: 1_209_600, dispute_opened_at: 1_700_800_000, terms_hash: [9; 32],
             state: DealState::Disputed, proposed_by: pk(2), proposed_buyer_bps: 7000, proposed_at: 1_700_850_000, bump: 254, vault_bump: 253,
+            delivery_evidence: [4; 32], dispute_evidence: [6; 32], amend_count: 3,
         };
         let mut acct = Vec::new();
         deal.try_serialize(&mut acct).unwrap();
@@ -964,8 +1138,17 @@ mod layout_fixtures {
             arbitrator_fee_bps: 300, fallback_buyer_bps: 5000, terms_hash: [9; 32], consent_expires: 1_700_259_200 };
         let digest = consent_digest(&terms);
         let msg = consent_message("seller", &digest, terms.consent_expires);
+        let delivered = DealDelivered { deal: pk(7), review_deadline: 1_700_900_000, evidence_hash: [4; 32] }.data();
+        let disputed = DisputeOpened { deal: pk(7), opener: pk(1), fallback_at: 1_702_000_000, evidence_hash: [6; 32] }.data();
+        let amended = DealAmended { deal: pk(7), amend_count: 4, state: 1, arbitrator: pk(9), extend_by: 86_400,
+            new_deadline: 1_700_986_400 }.data();
+        let at = AmendTerms { program: pk(8), deal: pk(7), amend_count: 3, state: 1, new_arbitrator: pk(9),
+            extend_by: 86_400, consent_expires: 1_700_259_200 };
+        let amend = amend_digest(&at);
+        let amend_msg = amend_message("buyer", &amend, at.consent_expires);
         std::fs::write("../../app/shared/fixtures.json", format!(
-            "{{\"deal\":\"{}\",\"created\":\"{}\",\"settled\":\"{}\",\"proposed\":\"{}\",\"consentDigest\":\"{}\",\"consentMessage\":\"{}\"}}",
-            hex(&acct), hex(&created), hex(&settled), hex(&proposed), hex(&digest), hex(&msg))).unwrap();
+            "{{\"deal\":\"{}\",\"created\":\"{}\",\"settled\":\"{}\",\"proposed\":\"{}\",\"consentDigest\":\"{}\",\"consentMessage\":\"{}\",\"delivered\":\"{}\",\"disputed\":\"{}\",\"amended\":\"{}\",\"amendDigest\":\"{}\",\"amendMessage\":\"{}\"}}",
+            hex(&acct), hex(&created), hex(&settled), hex(&proposed), hex(&digest), hex(&msg),
+            hex(&delivered), hex(&disputed), hex(&amended), hex(&amend), hex(&amend_msg))).unwrap();
     }
 }
