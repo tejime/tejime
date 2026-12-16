@@ -2,7 +2,7 @@
 
 ## Reporting a vulnerability
 
-Email **security@tejime.io** with a description, the affected component (program, bot or page) and steps to reproduce. Please don't open a public issue or post details until we've had a chance to fix it.
+Report it privately on GitHub (the repository's **Security** tab → **Report a vulnerability**), or email **security@tejime.io** with a description, the affected component (program, bot or page) and steps to reproduce. Please don't open a public issue or post details until we've had a chance to fix it.
 
 We aim to reply within 3 days. While Tejime runs on Solana devnet there is no paid bounty; one will be announced (with scope and rewards) before mainnet.
 

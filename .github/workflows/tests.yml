@@ -1,0 +1,56 @@
+name: Tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+permissions:
+  contents: read
+
+jobs:
+  program:
+    name: Program unit tests and on-chain timeline
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Unit tests
+        run: cd programs/escrow && cargo test
+      - name: Install the Solana toolchain
+        run: |
+          sh -c "$(curl -sSfL https://release.anza.xyz/v4.4.2/install)"
+          echo "$HOME/.local/share/solana/install/active_release/bin" >> "$GITHUB_PATH"
+      - name: Build the program
+        run: cd programs/escrow && cargo build-sbf
+      - name: Print the program's SHA-256
+        run: sha256sum target/deploy/escrow.so
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - name: Install app dependencies
+        run: cd app && npm ci
+      - name: Timeline and edge cases (LiteSVM)
+        run: cd app && node tests/timeline.js && node tests/edge-cases.js
+
+  app:
+    name: Page and bot tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: app/package-lock.json
+      - run: cd app && npm ci
+      - run: cd app && npm run build
+      - name: Client matches the program layout
+        run: cd app && npm test
+      - name: Bot tests
+        run: |
+          cd app
+          for t in bot-privacy bot-poll bot-consent-race bot-alerts; do node tests/$t.js; done

@@ -1,5 +1,7 @@
 # Deal settlement program (Solana)
 
+[![Tests](https://github.com/tejime/tejime/actions/workflows/tests.yml/badge.svg)](https://github.com/tejime/tejime/actions/workflows/tests.yml) [![CodeQL](https://github.com/tejime/tejime/actions/workflows/codeql.yml/badge.svg)](https://github.com/tejime/tejime/actions/workflows/codeql.yml)
+
 An open-source Solana program that holds a buyer's payment until the deal settles by its rules. There's no admin and no operator key. Anyone can call the program directly. The Telegram bot and web page in `app/` are one optional front end.
 
 ## Deal flow
