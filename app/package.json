@@ -22,7 +22,7 @@
     "uuid": "^11.1.0"
   },
   "devDependencies": {
-    "esbuild": "^0.25.12",
+    "esbuild": "^0.28.2",
     "litesvm": "^1.6.4"
   },
   "license": "Apache-2.0"
