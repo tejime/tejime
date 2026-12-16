@@ -23,4 +23,4 @@ mainnet = []
 
 [dependencies]
 anchor-lang = "0.31.1"
-anchor-spl = "0.31.1"
+anchor-spl = "1.2.2"
